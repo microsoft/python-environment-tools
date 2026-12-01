@@ -23,8 +23,7 @@ resources:
     - repository: templates
       type: github
       name: microsoft/pylance-eng
-      # TODO: switch to refs/heads/main once microsoft/pylance-eng#11 merges.
-      ref: refs/heads/rust-binary-templates
+      ref: refs/heads/main
       endpoint: Github-Pylance
 
 parameters:
