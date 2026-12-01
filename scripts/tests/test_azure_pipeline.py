@@ -47,6 +47,12 @@ class DevDivPipelineTests(unittest.TestCase):
         self.assertIn('Copyright 2016 Max Resch', additional)
         self.assertIn('Permission is hereby granted', additional)
 
+    def test_apiscan_runs_only_when_x64_windows_is_built(self):
+        self.assertIn(
+            '''apiScan: ${{ contains(convertToJson(parameters.buildPlatforms), '"x86_64-pc-windows-msvc"') }}''',
+            self.caller,
+        )
+
     def test_apiscan_connection_string_contains_only_identifiers(self):
         self.assertRegex(
             self.caller,
