@@ -20,8 +20,7 @@ resources:
     - repository: templates
       type: github
       name: microsoft/pylance-eng
-      # TODO: switch to refs/heads/main after microsoft/pylance-eng's rust-binary-stable branch merges.
-      ref: refs/heads/rust-binary-stable
+      ref: refs/heads/main
       endpoint: Github-Pylance
 
 parameters:
