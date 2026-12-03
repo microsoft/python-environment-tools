@@ -46,6 +46,8 @@ extends:
   template: /azure-pipelines/rust-binary/stable.yml@templates
   parameters:
     binaryName: pet
+    # TEMPORARY dry-run override; never merge.
+    releaseRefPattern: '^refs/heads/devdiv-stable-dryrun$'
     teamName: VSCode-python-environments
     # Guardian ESLint fails to install its npm packages on the default VSStable pool; SDL source analysis requires Windows.
     sourceAnalysisPool:
