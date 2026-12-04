@@ -50,6 +50,11 @@ extends:
   parameters:
     binaryName: pet
     teamName: VSCode-python-environments
+    # Guardian ESLint fails to install its npm packages on the default VSStable pool; SDL source analysis requires Windows.
+    sourceAnalysisPool:
+      name: AzurePipelines-EO
+      image: 1ESPT-Windows2022
+      os: windows
     signing: true
     # APIScan scans the x64 Windows binary, so skip it when a manual run omits that target.
     apiScan: ${{ contains(convertToJson(parameters.buildPlatforms), '"x86_64-pc-windows-msvc"') }}

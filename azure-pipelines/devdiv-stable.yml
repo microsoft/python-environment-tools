@@ -1,0 +1,64 @@
+# DevDiv stable pipeline for PET.
+#
+# Migrated from the MonacoTools "python-environment-tools" stable definition (593, stable.yml).
+# Like that pipeline, it builds only from `release/<year>.<build>` tags; the shared stable template
+# fails the run for any other ref. The build, real signing, NOTICE, APIScan, and `bin-<target>`
+# artifact logic lives in microsoft/pylance-eng's shared Rust binary template
+# (azure-pipelines/rust-binary/stable.yml).
+
+trigger:
+  branches:
+    exclude:
+      - "*"
+  tags:
+    include:
+      - release/*
+pr: none
+
+resources:
+  repositories:
+    - repository: templates
+      type: github
+      name: microsoft/pylance-eng
+      ref: refs/heads/main
+      endpoint: Github-Pylance
+
+parameters:
+  - name: buildPlatforms
+    type: object
+    default:
+      - name: linux
+        target: x86_64-unknown-linux-musl
+      - name: linux
+        target: aarch64-unknown-linux-gnu
+      - name: linux
+        target: armv7-unknown-linux-gnueabihf
+      - name: darwin
+        target: aarch64-apple-darwin
+      - name: darwin
+        target: x86_64-apple-darwin
+      - name: windows
+        target: aarch64-pc-windows-msvc
+      - name: windows
+        target: x86_64-pc-windows-msvc
+
+extends:
+  template: /azure-pipelines/rust-binary/stable.yml@templates
+  parameters:
+    binaryName: pet
+    teamName: VSCode-python-environments
+    # Guardian ESLint fails to install its npm packages on the default VSStable pool; SDL source analysis requires Windows.
+    sourceAnalysisPool:
+      name: AzurePipelines-EO
+      image: 1ESPT-Windows2022
+      os: windows
+    # APIScan scans the x64 Windows binary, so skip it when a manual run omits that target.
+    apiScan: ${{ contains(convertToJson(parameters.buildPlatforms), '"x86_64-pc-windows-msvc"') }}
+    apiScanSoftwareVersion: '2024' # major version of `pet` for internal reporting
+    apiScanConnectionString: RunAs=App;AppId=d318cba7-db4d-4fb3-99e1-01879cb74e91;TenantId=72f988bf-86f1-41af-91ab-2d7cd011db47;ServiceConnectionId=93e24264-c5e6-4681-8175-ec8a41668480;
+    windowsAdditionalNotices: $(Build.SourcesDirectory)/azure-pipelines/windows-additional-notices.txt
+    buildPlatforms: ${{ parameters.buildPlatforms }}
+
+    preBuildSteps:
+      - pwsh: Rename-Item -Path "./.cargo/config.toml.disabled" -NewName "config.toml"
+        displayName: Enable Azure Build config for Rust
