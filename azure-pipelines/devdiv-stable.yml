@@ -60,5 +60,8 @@ extends:
     buildPlatforms: ${{ parameters.buildPlatforms }}
 
     preBuildSteps:
+      - pwsh: Write-Host "##vso[build.addbuildtag]pet-stable-release"
+        condition: and(succeeded(), startsWith(variables['Build.SourceBranch'], 'refs/tags/release/'))
+        displayName: Tag PET stable release run
       - pwsh: Rename-Item -Path "./.cargo/config.toml.disabled" -NewName "config.toml"
         displayName: Enable Azure Build config for Rust
