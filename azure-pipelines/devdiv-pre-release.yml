@@ -73,3 +73,25 @@ extends:
       - template: /azure-pipelines/templates/native-libc-provenance.yml@self
         parameters:
           rustVersion: ms-prod-1.99
+
+    # Requires microsoft/pylance-eng#14 (artifactVerificationSteps); template expansion fails against
+    # a pylance-eng ref without it.
+    artifactVerificationSteps:
+      - task: UsePythonVersion@0
+        displayName: Use Python 3
+        inputs:
+          versionSpec: 3.x
+      - bash: |
+          set -euo pipefail
+          args=()
+          case "$ARTIFACT_TARGET" in
+            *-windows-*) binary=pet.exe ;;
+            *-linux-*) binary=pet; args+=(--native-libc) ;;
+            *) binary=pet ;;
+          esac
+          python azure-pipelines/scripts/verify_artifact_sbom.py "$ARTIFACT_DIR" "$ARTIFACT_TARGET" \
+            --binary "$binary" --cargo-lock Cargo.lock ${args[@]+"${args[@]}"}
+        displayName: Verify artifact SBOM
+        env:
+          ARTIFACT_DIR: $(ArtifactDir)
+          ARTIFACT_TARGET: $(ArtifactTarget)

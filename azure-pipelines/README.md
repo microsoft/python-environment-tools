@@ -12,24 +12,6 @@ devdiv-stable.yml: DevDiv replacement for the MonacoTools `stable.yml` pipeline 
 
 SBOM native libc provenance: both DevDiv callers add `templates/native-libc-provenance.yml` to `preBuildSteps`. On Linux build jobs it installs the same toolchain as the shared template, then `scripts/write-native-libc-manifest.sh` writes a root `cgmanifest.json` and `native-libc-evidence.json` in the target artifact before Component Detection runs. musl is read from the Rust target's self-contained `libc.a`; glibc comes from the Ubuntu `libc6-dev-*-cross` package that provides the linker's `libc.a`, with the `crossN` suffix removed. This is partial component evidence, not an EBOM or build-environment SBOM.
 
-After a target artifact is downloaded, verify its SBOM offline with `python3 azure-pipelines/scripts/verify_artifact_sbom.py <artifact-dir> <target> --binary pet --cargo-lock Cargo.lock`, adding `--native-libc` for Linux targets. It rejects SPDX file paths outside the artifact, missing or mismatched hashes, unlisted artifact files, missing Cargo registry crates, and Linux binaries whose static libc does not match the evidence and SBOM package. The shared `rust-binary` template on pylance-eng `main` does not yet run this check or scope the macOS signing job's SBOM to the target's artifact directory. A pending pylance-eng change adds both: macOS scoping on by default, and an `artifactVerificationSteps` step list that runs for each published artifact with `$(ArtifactDir)`, `$(ArtifactTarget)` and `$(ArtifactPlatform)`. Do not add the parameter here until that change is merged, or template expansion fails. Once it is, pass the following to both DevDiv callers. The binary name and libc check come from the target triple, and the step assumes `python3` and this repository's checkout as the working directory:
-
-```yaml
-    artifactVerificationSteps:
-      - bash: |
-          set -euo pipefail
-          args=()
-          case "$ARTIFACT_TARGET" in
-            *-windows-*) binary=pet.exe ;;
-            *-linux-*) binary=pet; args+=(--native-libc) ;;
-            *) binary=pet ;;
-          esac
-          python3 azure-pipelines/scripts/verify_artifact_sbom.py "$ARTIFACT_DIR" "$ARTIFACT_TARGET" \
-            --binary "$binary" --cargo-lock Cargo.lock ${args[@]+"${args[@]}"}
-        displayName: Verify artifact SBOM
-        env:
-          ARTIFACT_DIR: $(ArtifactDir)
-          ARTIFACT_TARGET: $(ArtifactTarget)
-```
+After a target artifact is downloaded, verify its SBOM offline with `python3 azure-pipelines/scripts/verify_artifact_sbom.py <artifact-dir> <target> --binary pet --cargo-lock Cargo.lock`, adding `--native-libc` for Linux targets. It rejects SPDX file paths outside the artifact, missing or mismatched hashes, unlisted artifact files, missing Cargo registry crates, and Linux binaries whose static libc does not match the evidence and SBOM package. `devdiv-pre-release.yml` runs this check through the shared template's `artifactVerificationSteps`, which adds one `VerifyArtifact_<target>` job per target that downloads `bin-<target>` to `$(ArtifactDir)` and checks out this repository. That parameter, and scoping the signed macOS SBOMs to each target's files, come from microsoft/pylance-eng#14; until it merges, the pipeline only expands with the `templates` resource pointed at that branch. The steps select `pet` or `pet.exe` and add `--native-libc` from the target triple. Wire the same steps into `devdiv-stable.yml` after that change merges.
 
 Because `bin-<target>` is published before any such check, consumers must require a successful verified run, not just the presence of an artifact.
