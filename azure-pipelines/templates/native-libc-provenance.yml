@@ -1,0 +1,67 @@
+# PET pre-build steps that record the libc each Linux target statically links.
+#
+# The shared pylance-eng rust-binary template runs preBuildSteps before it installs Rust and the
+# glibc cross toolchains, and runs component detection (NOTICE) and publishes `bin-<target>` (SBOM)
+# after the build. These steps install the same toolchain early, then write
+# $(Build.SourcesDirectory)/cgmanifest.json so both NOTICE and the artifact SBOM include the libc,
+# and $(ArtifactDir)/native-libc-evidence.json, which the template's staging step keeps in the
+# published artifact. They rely on the template's per-job ReleaseDir and ArtifactDir variables.
+# Non-Linux jobs skip every step.
+
+parameters:
+  # Must match the rustVersion passed to the shared template.
+  - name: rustVersion
+    type: string
+  - name: rustToolchainFeed
+    type: string
+    default: https://pkgs.dev.azure.com/devdiv/_packaging/Rust/nuget/v3/index.json
+
+steps:
+  - bash: |
+      set -euo pipefail
+      target_dir="$(dirname "$RELEASE_DIR")"
+      target="$(basename "$target_dir")"
+      [[ "$RELEASE_DIR" == */target/"$target"/release ]] || { echo "##vso[task.logissue type=error]Unexpected ReleaseDir: $RELEASE_DIR"; exit 1; }
+      [[ "$ARTIFACT_DIR" == */"$target" ]] || { echo "##vso[task.logissue type=error]ArtifactDir does not match $target: $ARTIFACT_DIR"; exit 1; }
+      case "$target" in
+        x86_64-unknown-linux-musl) kind=musl ;;
+        aarch64-unknown-linux-gnu|armv7-unknown-linux-gnueabihf) kind=glibc ;;
+        *) echo "##vso[task.logissue type=error]No native libc inventory for Linux target: $target"; exit 1 ;;
+      esac
+      echo "##vso[task.setvariable variable=NativeLibcTarget]$target"
+      echo "##vso[task.setvariable variable=NativeLibcKind]$kind"
+    displayName: Identify Linux libc target
+    condition: and(succeeded(), eq(variables['Agent.OS'], 'Linux'))
+    env:
+      RELEASE_DIR: $(ReleaseDir)
+      ARTIFACT_DIR: $(ArtifactDir)
+
+  - task: RustInstaller@1
+    displayName: Install Rust toolchain for musl inventory
+    condition: and(succeeded(), eq(variables['NativeLibcKind'], 'musl'))
+    inputs:
+      rustVersion: ${{ parameters.rustVersion }}
+      additionalTargets: $(NativeLibcTarget)
+      toolchainFeed: ${{ parameters.rustToolchainFeed }}
+
+  # Same packages the shared template installs for these targets.
+  - bash: |
+      set -euo pipefail
+      case "$(NativeLibcTarget)" in
+        aarch64-unknown-linux-gnu) packages=(gcc-aarch64-linux-gnu) ;;
+        armv7-unknown-linux-gnueabihf) packages=(gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf) ;;
+        *) echo "##vso[task.logissue type=error]Unexpected glibc target: $(NativeLibcTarget)"; exit 1 ;;
+      esac
+      sudo apt-get update
+      sudo apt-get install -y "${packages[@]}"
+    displayName: Install glibc cross toolchain for inventory
+    condition: and(succeeded(), eq(variables['NativeLibcKind'], 'glibc'))
+
+  - bash: |
+      set -euo pipefail
+      bash azure-pipelines/scripts/write-native-libc-manifest.sh \
+        "$(NativeLibcTarget)" \
+        "$(Build.SourcesDirectory)/cgmanifest.json" \
+        "$(ArtifactDir)/native-libc-evidence.json"
+    displayName: Record native libc for NOTICE and SBOM
+    condition: and(succeeded(), eq(variables['Agent.OS'], 'Linux'))
