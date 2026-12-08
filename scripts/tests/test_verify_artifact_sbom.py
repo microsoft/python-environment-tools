@@ -193,6 +193,14 @@ class VerifyArtifactSbomTests(unittest.TestCase):
         self.cargo_tree.write_text('pet v0.1.0 (/src/pet)\nserde v1.0.0\n', encoding='utf-8')
         self.check('aarch64-apple-darwin', native_libc=False)
 
+    def test_rejects_lock_crates_the_target_does_not_build(self):
+        # A Cargo.lock-wide scan (for example a source-only macOS signing scan) lists every lock crate.
+        self.write_artifact('aarch64-apple-darwin', b'binary', extra_packages=[
+            {'name': 'windows-sys', 'SPDXID': 'SPDXRef-windows-new', 'versionInfo': '0.61.0', 'externalRefs': [
+                {'referenceType': 'purl', 'referenceLocator': 'pkg:cargo/windows-sys@0.61.0'}]}])
+        with self.assertRaisesRegex(ValueError, 'lists 1 Cargo registry crates this target does not build.*0.61.0'):
+            self.check('aarch64-apple-darwin', native_libc=False)
+
     def test_rejects_cargo_crates_unknown_to_cargo_lock(self):
         self.write_artifact('aarch64-apple-darwin', b'binary', extra_packages=[
             {'name': 'serde', 'SPDXID': 'SPDXRef-old', 'versionInfo': '0.9.0', 'externalRefs': [

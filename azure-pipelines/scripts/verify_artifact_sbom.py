@@ -5,7 +5,7 @@
 
 Checks that every SBOM file path stays inside the artifact and matches its SHA-256, that every
 artifact file is listed, that every Cargo crate in the SBOM is a registry crate in Cargo.lock,
-that the SBOM lists each registry crate the target build uses (from
+that the SBOM's registry crates are exactly those the target build uses (from
 `cargo tree --target <target> -e normal,build --prefix none --format '{p}'`), and, for Linux
 targets, that the statically linked libc recorded by write-native-libc-manifest.sh is in the
 binary and is a root dependency in the SBOM.
@@ -256,10 +256,18 @@ def verify_artifact(artifact, target, binary, cargo_lock=None, native_libc=False
             sample = ', '.join(f'{name}@{version}' for name, version in sorted(unknown)[:5])
             raise ValueError(f'SPDX lists {len(unknown)} Cargo crates not in Cargo.lock (for example {sample})')
     if cargo_tree is not None:
-        missing = cargo_tree_crates(Path(cargo_tree), registry, workspace) - listed
+        built = cargo_tree_crates(Path(cargo_tree), registry, workspace)
+        missing = built - listed
         if missing:
             sample = ', '.join(f'{name}@{version}' for name, version in sorted(missing)[:5])
             raise ValueError(f'SPDX is missing {len(missing)} Cargo registry crates (for example {sample})')
+        extra = (listed & registry) - built
+        if extra:
+            sample = ', '.join(f'{name}@{version}' for name, version in sorted(extra)[:5])
+            raise ValueError(
+                f'SPDX lists {len(extra)} Cargo registry crates this target does not build (for example {sample})'
+            )
+        print(f'SPDX lists the {len(built)} Cargo registry crates the {target} build uses')
 
     if native_libc:
         verify_native_libc(root, target, binary, files, manifest)
