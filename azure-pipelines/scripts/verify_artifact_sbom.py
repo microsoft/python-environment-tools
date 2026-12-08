@@ -4,9 +4,14 @@
 """Verify a downloaded `bin-<target>` artifact against its SPDX 2.2 SBOM.
 
 Checks that every SBOM file path stays inside the artifact and matches its SHA-256, that every
-artifact file is listed, that the SBOM lists each registry crate reachable from the binary's
-package in Cargo.lock, and, for Linux targets, that the statically linked libc recorded by
-write-native-libc-manifest.sh is in the binary and is a root dependency in the SBOM.
+artifact file is listed, that every Cargo crate in the SBOM is a registry crate in Cargo.lock,
+that the SBOM lists each registry crate the target build uses (from
+`cargo tree --target <target> -e normal,build --prefix none --format '{p}'`), and, for Linux
+targets, that the statically linked libc recorded by write-native-libc-manifest.sh is in the
+binary and is a root dependency in the SBOM.
+
+Cargo.lock alone cannot drive the completeness check: it lists every platform's crates and
+dev-dependencies without their cfg or kind, which Component Detection correctly omits.
 """
 
 import argparse
@@ -111,38 +116,36 @@ def read_cargo_lock(path):
     return packages
 
 
-def reachable_registry_crates(cargo_lock, root_package):
-    packages = read_cargo_lock(cargo_lock)
-    by_name = {}
-    for package in packages:
-        by_name.setdefault(package['name'], []).append(package)
-
-    def lookup(dependency):
-        parts = dependency.split(' ')
-        candidates = by_name.get(parts[0], [])
-        if len(parts) > 1:
-            candidates = [package for package in candidates if package['version'] == parts[1]]
-        if len(candidates) != 1:
-            raise ValueError(f'unresolved Cargo.lock dependency: {dependency}')
-        return candidates[0]
-
-    roots = [package for package in by_name.get(root_package, []) if 'source' not in package]
-    if len(roots) != 1:
-        raise ValueError(f'Cargo.lock has no unique workspace package named {root_package}')
-    seen = set()
-    pending = roots
-    crates = set()
-    while pending:
-        package = pending.pop()
+def lock_crates(cargo_lock):
+    """Return (registry crates, workspace packages) of a Cargo.lock as (name, version) sets."""
+    registry, workspace = set(), set()
+    for package in read_cargo_lock(cargo_lock):
         key = (package['name'], package['version'])
-        if key in seen:
+        if 'source' not in package:
+            workspace.add(key)
+        elif package['source'].startswith('registry+'):
+            registry.add(key)
+    if not registry:
+        raise ValueError('Cargo.lock has no registry crates')
+    return registry, workspace
+
+
+def cargo_tree_crates(cargo_tree, registry, workspace):
+    """Registry crates named in `cargo tree --prefix none --format '{p}'` output."""
+    crates = set()
+    for line in cargo_tree.read_text(encoding='utf-8').splitlines():
+        if not line.strip():
             continue
-        seen.add(key)
-        if package.get('source', '').startswith('registry+'):
+        match = re.match(r'^(\S+) v(\S+)', line)
+        if not match:
+            raise ValueError(f'unexpected cargo tree line: {line}')
+        key = match.groups()
+        if key in registry:
             crates.add(key)
-        pending.extend(lookup(dependency) for dependency in package['dependencies'])
+        elif key not in workspace:
+            raise ValueError(f'cargo tree crate is not in Cargo.lock: {key[0]}@{key[1]}')
     if not crates:
-        raise ValueError('Cargo.lock has no registry crates for the binary')
+        raise ValueError('cargo tree lists no registry crates')
     return crates
 
 
@@ -214,7 +217,8 @@ def verify_native_libc(root, target, binary, files, manifest):
         marker = f'GNU C Library (Ubuntu GLIBC {version}) stable release version {upstream}.'.encode()
         if marker not in data:
             raise ValueError(f'binary does not contain Ubuntu glibc {version}')
-    elif not re.search(rb'/musl-' + re.escape(version.encode()) + rb'/', data):
+    # The musl build embeds its source directory, e.g. ".../rust.sdk.source/musl-1.2.5\0".
+    elif not re.search(rb'/musl-' + re.escape(version.encode()) + rb'[/\x00]', data):
         raise ValueError(f'binary does not contain musl {version} sources')
 
     matches = [
@@ -233,7 +237,9 @@ def verify_native_libc(root, target, binary, files, manifest):
         raise ValueError(f'{component} is not a dependency of the SPDX root')
 
 
-def verify_artifact(artifact, target, binary, cargo_lock=None, native_libc=False):
+def verify_artifact(artifact, target, binary, cargo_lock=None, native_libc=False, cargo_tree=None):
+    if cargo_tree is not None and cargo_lock is None:
+        raise ValueError('cargo tree check requires Cargo.lock')
     root = Path(artifact).resolve(strict=True)
     manifest = json.loads((root / Path(*MANIFEST.parts)).read_text(encoding='utf-8'))
     if manifest['spdxVersion'] != 'SPDX-2.2':
@@ -243,7 +249,14 @@ def verify_artifact(artifact, target, binary, cargo_lock=None, native_libc=False
         raise ValueError(f'binary missing from SPDX: {binary}')
 
     if cargo_lock is not None:
-        missing = reachable_registry_crates(Path(cargo_lock), PurePosixPath(binary).stem) - spdx_cargo_crates(manifest)
+        registry, workspace = lock_crates(Path(cargo_lock))
+        listed = spdx_cargo_crates(manifest)
+        unknown = listed - registry - workspace
+        if unknown:
+            sample = ', '.join(f'{name}@{version}' for name, version in sorted(unknown)[:5])
+            raise ValueError(f'SPDX lists {len(unknown)} Cargo crates not in Cargo.lock (for example {sample})')
+    if cargo_tree is not None:
+        missing = cargo_tree_crates(Path(cargo_tree), registry, workspace) - listed
         if missing:
             sample = ', '.join(f'{name}@{version}' for name, version in sorted(missing)[:5])
             raise ValueError(f'SPDX is missing {len(missing)} Cargo registry crates (for example {sample})')
@@ -258,10 +271,13 @@ def main():
     parser.add_argument('target')
     parser.add_argument('--binary', required=True, help='binary file name inside the artifact')
     parser.add_argument('--cargo-lock', help='Cargo.lock of the source revision that built the artifact')
+    parser.add_argument('--cargo-tree', help="`cargo tree --target <target> -e normal,build --prefix none --format '{p}'` output")
     parser.add_argument('--native-libc', action='store_true', help='require the recorded static libc')
     args = parser.parse_args()
+    if args.cargo_tree and not args.cargo_lock:
+        parser.error('--cargo-tree requires --cargo-lock')
     try:
-        verify_artifact(args.artifact, args.target, args.binary, args.cargo_lock, args.native_libc)
+        verify_artifact(args.artifact, args.target, args.binary, args.cargo_lock, args.native_libc, args.cargo_tree)
     except (OSError, ValueError, KeyError, TypeError, struct.error, json.JSONDecodeError) as exc:
         print(f'SBOM verification failed for {args.target}: {exc}', file=sys.stderr)
         return 1

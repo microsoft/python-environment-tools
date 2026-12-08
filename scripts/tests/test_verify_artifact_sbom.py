@@ -44,6 +44,13 @@ version = "0.61.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 '''
 
+CARGO_TREE = '''pet v0.1.0 (C:\\src\\pet)
+serde v1.0.0
+windows-sys v0.59.0
+serde v1.0.0 (*)
+'''
+MUSL = b'\x00/mnt/vss/_work/1/s/rust.sdk.source/musl-1.2.5\x00'
+
 
 def make_elf(bits, machine, interpreter=False, needed=0, payload=b''):
     dynamic_format = '<qQ' if bits == 64 else '<iI'
@@ -81,6 +88,8 @@ class VerifyArtifactSbomTests(unittest.TestCase):
         self.artifact.mkdir()
         self.cargo_lock = self.base / 'Cargo.lock'
         self.cargo_lock.write_text(CARGO_LOCK, encoding='utf-8')
+        self.cargo_tree = self.base / 'cargo-tree.txt'
+        self.cargo_tree.write_text(CARGO_TREE, encoding='utf-8')
 
     def write_artifact(self, target, binary, component=None, version=None, extra_packages=(), root_dependency=True):
         (self.artifact / 'pet').write_bytes(binary)
@@ -128,12 +137,11 @@ class VerifyArtifactSbomTests(unittest.TestCase):
         }), encoding='utf-8')
 
     def check(self, target, native_libc=True):
-        verify.verify_artifact(self.artifact, target, 'pet', self.cargo_lock, native_libc)
+        verify.verify_artifact(self.artifact, target, 'pet', self.cargo_lock, native_libc, self.cargo_tree)
 
     def test_accepts_linux_artifacts_with_recorded_libc(self):
         cases = [
-            ('x86_64-unknown-linux-musl', make_elf(64, 62, payload=b'/rust.sdk.source/musl-1.2.5/src/x.c'),
-             'musl', '1.2.5'),
+            ('x86_64-unknown-linux-musl', make_elf(64, 62, payload=MUSL), 'musl', '1.2.5'),
             ('aarch64-unknown-linux-gnu', make_elf(64, 183, payload=(
                 b'GNU C Library (Ubuntu GLIBC 2.35-0ubuntu1) stable release version 2.35.')), 'glibc', '2.35-0ubuntu1'),
             ('armv7-unknown-linux-gnueabihf', make_elf(32, 40, payload=(
@@ -170,15 +178,35 @@ class VerifyArtifactSbomTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'extra.txt'):
             self.check('aarch64-apple-darwin', native_libc=False)
 
-    def test_rejects_missing_reachable_cargo_crate(self):
+    def test_rejects_missing_cargo_tree_crate(self):
         self.write_artifact('aarch64-apple-darwin', b'binary')
         manifest = json.loads((self.artifact / verify.MANIFEST).read_text(encoding='utf-8'))
         self.write_manifest(packages=[p for p in manifest['packages'] if p['name'] != 'windows-sys'])
         with self.assertRaisesRegex(ValueError, 'missing 1 Cargo registry crates.*windows-sys@0.59.0'):
             self.check('aarch64-apple-darwin', native_libc=False)
 
+    def test_ignores_lock_crates_the_target_does_not_build(self):
+        # Cargo.lock also has windows-sys 0.61.0, which the target's cargo tree does not use.
+        self.write_artifact('aarch64-apple-darwin', b'binary')
+        manifest = json.loads((self.artifact / verify.MANIFEST).read_text(encoding='utf-8'))
+        self.write_manifest(packages=[p for p in manifest['packages'] if p['name'] != 'windows-sys'])
+        self.cargo_tree.write_text('pet v0.1.0 (/src/pet)\nserde v1.0.0\n', encoding='utf-8')
+        self.check('aarch64-apple-darwin', native_libc=False)
+
+    def test_rejects_cargo_crates_unknown_to_cargo_lock(self):
+        self.write_artifact('aarch64-apple-darwin', b'binary', extra_packages=[
+            {'name': 'serde', 'SPDXID': 'SPDXRef-old', 'versionInfo': '0.9.0', 'externalRefs': [
+                {'referenceType': 'purl', 'referenceLocator': 'pkg:cargo/serde@0.9.0'}]}])
+        with self.assertRaisesRegex(ValueError, 'not in Cargo.lock.*serde@0.9.0'):
+            self.check('aarch64-apple-darwin', native_libc=False)
+
+        self.write_artifact('aarch64-apple-darwin', b'binary')
+        self.cargo_tree.write_text('serde v1.0.0\nlibc v0.2.0\n', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'cargo tree crate is not in Cargo.lock: libc@0.2.0'):
+            self.check('aarch64-apple-darwin', native_libc=False)
+
     def test_rejects_unverified_native_libc(self):
-        musl = b'/rust.sdk.source/musl-1.2.5/src/x.c'
+        musl = MUSL
         target = 'x86_64-unknown-linux-musl'
         cases = [
             ('missing or ambiguous', dict(binary=make_elf(64, 62, payload=musl), component='musl', version='1.2.5',
@@ -186,6 +214,8 @@ class VerifyArtifactSbomTests(unittest.TestCase):
             ('not a dependency', dict(binary=make_elf(64, 62, payload=musl), component='musl', version='1.2.5',
                                       root_dependency=False)),
             ('musl 1.2.6', dict(binary=make_elf(64, 62, payload=musl), component='musl', version='1.2.6')),
+            ('musl 1.2.5', dict(binary=make_elf(64, 62, payload=b'/musl-1.2.55\x00'), component='musl',
+                                version='1.2.5')),
             ('statically linked', dict(binary=make_elf(64, 62, interpreter=True, payload=musl),
                                        component='musl', version='1.2.5')),
             ('statically linked', dict(binary=make_elf(64, 62, needed=1, payload=musl),
@@ -210,9 +240,10 @@ class VerifyArtifactSbomTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Ubuntu glibc 2.35-0ubuntu1'):
             self.check(target)
 
-    def test_repository_cargo_lock_resolves_pet_dependencies(self):
-        crates = verify.reachable_registry_crates(ROOT / 'Cargo.lock', 'pet')
-        self.assertIn('serde', {name for name, _ in crates})
+    def test_repository_cargo_lock_has_pet_and_registry_crates(self):
+        registry, workspace = verify.lock_crates(ROOT / 'Cargo.lock')
+        self.assertIn('serde', {name for name, _ in registry})
+        self.assertIn('pet', {name for name, _ in workspace})
 
 
 if __name__ == '__main__':
