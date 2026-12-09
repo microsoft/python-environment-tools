@@ -2,6 +2,7 @@
 # Licensed under the MIT License.
 
 import copy
+import hashlib
 import json
 import os
 import re
@@ -343,6 +344,124 @@ class QualityWorkflowTests(unittest.TestCase):
                     dict(re.findall(r"(?m)^  ([a-z-]+): ([a-z]+)$", match.group(1))),
                     expected,
                 )
+
+    def test_issue_moderation_live_writes_are_constrained_and_pinned(self) -> None:
+        workflow_dir = ROOT / ".github" / "workflows"
+        source = (workflow_dir / "issue-moderation.md").read_text(encoding="utf-8")
+        comment_cleanup = (workflow_dir / "issue-moderation-comment.yml").read_text(
+            encoding="utf-8"
+        )
+        lock = (workflow_dir / "issue-moderation.lock.yml").read_text(
+            encoding="utf-8"
+        )
+
+        def jobs_with_issue_write(workflow: str) -> set[str]:
+            jobs = workflow.split("\njobs:\n", 1)[1]
+            current = None
+            writable = set()
+            for line in jobs.splitlines():
+                match = re.fullmatch(r"  ([A-Za-z0-9_-]+):", line)
+                if match:
+                    current = match.group(1)
+                elif re.match(r"^      issues: write(?:\s+#.*)?$", line):
+                    assert current is not None
+                    writable.add(current)
+            return writable
+
+        ownership_files = list(
+            (ROOT / ".github" / "aw" / "packages").glob("*.json")
+        )
+        self.assertEqual(len(ownership_files), 1)
+        ownership = json.loads(ownership_files[0].read_text(encoding="utf-8"))
+        metadata = json.loads(lock.splitlines()[0].removeprefix("# gh-aw-metadata: "))
+        manifest = json.loads(lock.splitlines()[1].removeprefix("# gh-aw-manifest: "))
+
+        self.assertEqual(ownership["installer"], "gh-aw v1.2.2")
+        self.assertRegex(ownership["resolvedCommit"], r"^[0-9a-f]{40}$")
+        self.assertIn(f'source-sha: "{ownership["resolvedCommit"]}"', source)
+        expected_destinations = {
+            ".github/workflows/issue-moderation-comment.yml",
+            ".github/workflows/issue-moderation.md",
+            ".github/workflows/shared/issue-moderation.cjs",
+            ".github/workflows/shared/issue-moderation.test.cjs",
+        }
+        self.assertEqual(
+            {entry["destination"] for entry in ownership["files"]},
+            expected_destinations,
+        )
+        for entry in ownership["files"]:
+            committed = subprocess.run(
+                ["git", "show", f"HEAD:{entry['destination']}"],
+                cwd=ROOT,
+                check=True,
+                stdout=subprocess.PIPE,
+            ).stdout
+            digest = hashlib.sha256(committed).hexdigest()
+            self.assertEqual(digest, entry["sha256"])
+
+        self.assertEqual(metadata["compiler_version"], "v1.2.2")
+        runtime = next(
+            action
+            for action in manifest["actions"]
+            if action["repo"] == "github/gh-aw-actions/setup"
+        )
+        self.assertEqual(
+            runtime["sha"], "53d0749e19424a918acd82b4d140264ce48f2f14"
+        )
+        self.assertNotIn("  staged: true\n", source)
+        self.assertIn("This repository runs the workflow live.", source)
+        for report in (
+            "report-missing-tool",
+            "report-missing-data",
+            "report-incomplete",
+        ):
+            self.assertIn(f"  {report}:\n    create-issue: false", source)
+        self.assertIn("  report-failed-jobs: false\n", source)
+        self.assertIn("  report-failure-as-issue: false\n", source)
+        self.assertIn("    report-as-issue: false\n", source)
+        self.assertIn("  github-token: ${{ secrets.GITHUB_TOKEN }}\n", source)
+
+        self.assertEqual(jobs_with_issue_write(lock), {"moderation_action"})
+        self.assertEqual(lock.count("issues: write"), 1)
+        self.assertRegex(lock, r"(?m)^\s+issues:\s+read\b")
+        self.assertNotRegex(lock, r"(?m)^\s+GH_AW_SAFE_OUTPUTS_STAGED:")
+        self.assertIn('GH_AW_MISSING_TOOL_CREATE_ISSUE: "false"', lock)
+        self.assertIn('GH_AW_FAILURE_REPORT_AS_ISSUE: "false"', lock)
+        self.assertIn('GH_AW_NOOP_REPORT_AS_ISSUE: "false"', lock)
+        self.assertIn('GH_AW_REPORT_INCOMPLETE_CREATE_ISSUE: "false"', lock)
+        self.assertIn('GH_AW_GITHUB_TOKEN_SOURCE: "github_actions"', lock)
+
+        self.assertIn("on:\n  issue_comment:\n    types: [created]", comment_cleanup)
+        self.assertIn("permissions: {}\n", comment_cleanup)
+        self.assertEqual(
+            jobs_with_issue_write(comment_cleanup), {"acknowledge_author_comment"}
+        )
+        self.assertEqual(comment_cleanup.count("issues: write"), 1)
+        self.assertIn("!github.event.issue.pull_request", comment_cleanup)
+        self.assertIn("github.event.issue.state == 'open'", comment_cleanup)
+        self.assertIn(
+            "github.event.comment.user.id == github.event.issue.user.id",
+            comment_cleanup,
+        )
+        self.assertIn(
+            "contains(github.event.issue.labels.*.name, 'info-needed')",
+            comment_cleanup,
+        )
+        self.assertIn("clearInfoNeededOnComment", comment_cleanup)
+
+        self.assertEqual(
+            (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines(),
+            [".github/workflows/*.lock.yml linguist-generated=true"],
+        )
+        dependabot = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "- dependency-name: 'github/gh-aw-actions/*' # Managed by gh aw compile. "
+            "Version-locked to the gh-aw compiler; do not bump.",
+            dependabot,
+        )
+        self.assertFalse(
+            (ROOT / ".github" / "skills" / "agentic-workflows" / "SKILL.md").exists()
+        )
 
     def test_checkout_tokens_are_not_persisted_after_fetch(self) -> None:
         for workflow in ("build.yml", "lint.yml", "perf-baseline.yml", "pr-check.yml"):
