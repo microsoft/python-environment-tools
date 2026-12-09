@@ -96,7 +96,6 @@ pre-agent-steps:
 
 safe-outputs:
   github-token: ${{ secrets.GITHUB_TOKEN }}
-  staged: true
   report-missing-tool:
     create-issue: false # Never open automatic missing-tool tracking issues.
   report-missing-data:
@@ -115,7 +114,7 @@ safe-outputs:
       runs-on: ubuntu-latest
       permissions:
         contents: read
-        issues: read
+        issues: write
       inputs:
         classification:
           description: The content judgment; relevant includes uncertain cases requiring normal triage
@@ -168,8 +167,8 @@ timeout-minutes: 10
 max-turns: 20
 max-ai-credits: 500
 max-daily-ai-credits: 10000
-source: microsoft/pytools-team-internal/agentic-workflows/issue-moderation/python-environment-tools@a35c876c6d82568bc6df1d70865cc5acb75ee576
-source-sha: "a35c876c6d82568bc6df1d70865cc5acb75ee576"
+source: microsoft/pytools-team-internal/agentic-workflows/issue-moderation/python-environment-tools@4519d3e5d69ef10b048024eb94f2da22542b4e65
+source-sha: "4519d3e5d69ef10b048024eb94f2da22542b4e65"
 ---
 
 # Independent issue moderation
@@ -220,10 +219,18 @@ This workflow runs on `issues.opened` and explicit manual dispatch of one issue
 number, with the same safeguards for both. There is no scheduled catch-up,
 backlog sweep, or automatic AI review on reopening, edits, or comments.
 
-This repository runs the workflow in staged (observe-only) mode. Every judgment
-is recorded as a preview in the workflow run summary; the publishing job has
-read-only issue access and never comments, labels, closes, or reopens issues.
-Maintainers review the previews before deciding whether to enable publication.
+This repository runs the workflow live. Useful or uncertain reports remain
+untouched. Incomplete reports get the fixed information request plus local
+`info-needed`; clear junk gets the fixed polite reply and closure as
+`not_planned`. The workflow never adds other labels, changes assignments, or
+acts on another issue.
+
+The package also installs a deterministic `issue_comment.created` workflow.
+Only a new comment by the human issue author on their own open issue can remove
+local `info-needed`. It uses no AI, posts no reply, changes no other label or
+issue state, ignores pull requests and other users or bots, and adds no stale
+closer. A newer renewed information request wins, an already-removed label is a
+no-op, and the separate `~info-needed` label is preserved.
 
 The model sees only the prepared report, without GitHub/shell/editing tools.
 Central bot labels and other bot metadata neither authorize nor veto a

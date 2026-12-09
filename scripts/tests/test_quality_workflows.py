@@ -345,12 +345,29 @@ class QualityWorkflowTests(unittest.TestCase):
                     expected,
                 )
 
-    def test_issue_moderation_stays_observe_only_and_immutably_pinned(self) -> None:
+    def test_issue_moderation_live_writes_are_constrained_and_pinned(self) -> None:
         workflow_dir = ROOT / ".github" / "workflows"
         source = (workflow_dir / "issue-moderation.md").read_text(encoding="utf-8")
+        comment_cleanup = (workflow_dir / "issue-moderation-comment.yml").read_text(
+            encoding="utf-8"
+        )
         lock = (workflow_dir / "issue-moderation.lock.yml").read_text(
             encoding="utf-8"
         )
+
+        def jobs_with_issue_write(workflow: str) -> set[str]:
+            jobs = workflow.split("\njobs:\n", 1)[1]
+            current = None
+            writable = set()
+            for line in jobs.splitlines():
+                match = re.fullmatch(r"  ([A-Za-z0-9_-]+):", line)
+                if match:
+                    current = match.group(1)
+                elif re.match(r"^      issues: write(?:\s+#.*)?$", line):
+                    assert current is not None
+                    writable.add(current)
+            return writable
+
         ownership_files = list(
             (ROOT / ".github" / "aw" / "packages").glob("*.json")
         )
@@ -363,6 +380,7 @@ class QualityWorkflowTests(unittest.TestCase):
         self.assertRegex(ownership["resolvedCommit"], r"^[0-9a-f]{40}$")
         self.assertIn(f'source-sha: "{ownership["resolvedCommit"]}"', source)
         expected_destinations = {
+            ".github/workflows/issue-moderation-comment.yml",
             ".github/workflows/issue-moderation.md",
             ".github/workflows/shared/issue-moderation.cjs",
             ".github/workflows/shared/issue-moderation.test.cjs",
@@ -390,7 +408,8 @@ class QualityWorkflowTests(unittest.TestCase):
         self.assertEqual(
             runtime["sha"], "53d0749e19424a918acd82b4d140264ce48f2f14"
         )
-        self.assertIn("  staged: true\n", source)
+        self.assertNotIn("  staged: true\n", source)
+        self.assertIn("This repository runs the workflow live.", source)
         for report in (
             "report-missing-tool",
             "report-missing-data",
@@ -402,14 +421,34 @@ class QualityWorkflowTests(unittest.TestCase):
         self.assertIn("    report-as-issue: false\n", source)
         self.assertIn("  github-token: ${{ secrets.GITHUB_TOKEN }}\n", source)
 
-        self.assertNotRegex(lock, r"(?m)^\s+issues:\s+write\b")
+        self.assertEqual(jobs_with_issue_write(lock), {"moderation_action"})
+        self.assertEqual(lock.count("issues: write"), 1)
         self.assertRegex(lock, r"(?m)^\s+issues:\s+read\b")
-        self.assertIn('GH_AW_SAFE_OUTPUTS_STAGED: "true"', lock)
+        self.assertNotRegex(lock, r"(?m)^\s+GH_AW_SAFE_OUTPUTS_STAGED:")
         self.assertIn('GH_AW_MISSING_TOOL_CREATE_ISSUE: "false"', lock)
         self.assertIn('GH_AW_FAILURE_REPORT_AS_ISSUE: "false"', lock)
         self.assertIn('GH_AW_NOOP_REPORT_AS_ISSUE: "false"', lock)
         self.assertIn('GH_AW_REPORT_INCOMPLETE_CREATE_ISSUE: "false"', lock)
         self.assertIn('GH_AW_GITHUB_TOKEN_SOURCE: "github_actions"', lock)
+
+        self.assertIn("on:\n  issue_comment:\n    types: [created]", comment_cleanup)
+        self.assertIn("permissions: {}\n", comment_cleanup)
+        self.assertEqual(
+            jobs_with_issue_write(comment_cleanup), {"acknowledge_author_comment"}
+        )
+        self.assertEqual(comment_cleanup.count("issues: write"), 1)
+        self.assertIn("!github.event.issue.pull_request", comment_cleanup)
+        self.assertIn("github.event.issue.state == 'open'", comment_cleanup)
+        self.assertIn(
+            "github.event.comment.user.id == github.event.issue.user.id",
+            comment_cleanup,
+        )
+        self.assertIn(
+            "contains(github.event.issue.labels.*.name, 'info-needed')",
+            comment_cleanup,
+        )
+        self.assertIn("clearInfoNeededOnComment", comment_cleanup)
+
         self.assertEqual(
             (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines(),
             [".github/workflows/*.lock.yml linguist-generated=true"],
