@@ -1,7 +1,6 @@
 # DevDiv pre-release pipeline for PET.
 #
-# Migrated from the MonacoTools "python-environment-tools (pre-release)" definition (591, pre-release.yml).
-# Like that pipeline, this file only supplies parameters; the build, signing, NOTICE, APIScan, and
+# This file supplies parameters; the build, signing, NOTICE, APIScan, and
 # `bin-<target>` artifact logic lives in microsoft/pylance-eng's shared Rust binary template
 # (azure-pipelines/rust-binary/pre-release.yml).
 
