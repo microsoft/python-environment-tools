@@ -372,9 +372,13 @@ class QualityWorkflowTests(unittest.TestCase):
             expected_destinations,
         )
         for entry in ownership["files"]:
-            digest = hashlib.sha256(
-                (ROOT / entry["destination"]).read_bytes()
-            ).hexdigest()
+            committed = subprocess.run(
+                ["git", "show", f"HEAD:{entry['destination']}"],
+                cwd=ROOT,
+                check=True,
+                stdout=subprocess.PIPE,
+            ).stdout
+            digest = hashlib.sha256(committed).hexdigest()
             self.assertEqual(digest, entry["sha256"])
 
         self.assertEqual(metadata["compiler_version"], "v1.2.2")
