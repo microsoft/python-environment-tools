@@ -14,9 +14,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'azure-pipelines' / 'scripts' / 'write-native-libc-manifest.sh'
-BASH = shutil.which('bash')
-
-
 def shell_path(path):
     value = str(path)
     if os.name == 'nt':
@@ -25,10 +22,42 @@ def shell_path(path):
     return value
 
 
-@unittest.skipUnless(
-    (sys.platform.startswith('linux') or os.name == 'nt') and BASH,
-    'requires Linux or Git Bash',
-)
+def find_bash():
+    if sys.platform.startswith('linux'):
+        return shutil.which('bash')
+    if os.name != 'nt':
+        return None
+    # PATH lookup can find the WSL launchers (System32, WindowsApps), which do not understand
+    # Git Bash /c/... paths, so only accept a bash that can see this repository through them.
+    excluded = [
+        Path(os.environ.get('SystemRoot', r'C:\Windows')).resolve(),
+        Path(os.environ.get('LOCALAPPDATA', r'C:\nonexistent'), 'Microsoft', 'WindowsApps').resolve(),
+    ]
+    candidates = [Path(entry) / 'bash.exe' for entry in os.environ.get('PATH', '').split(os.pathsep) if entry]
+    git = shutil.which('git')
+    if git:
+        git_root = Path(git).resolve().parents[1]
+        candidates += [git_root / 'bin' / 'bash.exe', git_root / 'usr' / 'bin' / 'bash.exe']
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        resolved = candidate.resolve()
+        if any(resolved.is_relative_to(root) for root in excluded):
+            continue
+        probe = subprocess.run(
+            [str(resolved), '-c', 'test -f "$1"', 'probe', shell_path(SCRIPT)],
+            capture_output=True,
+            check=False,
+        )
+        if probe.returncode == 0:
+            return str(resolved)
+    return None
+
+
+BASH = find_bash()
+
+
+@unittest.skipUnless(BASH, 'requires Linux bash or Git Bash')
 class NativeLibcManifestTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -135,19 +164,28 @@ esac
 
     def test_rejects_unverified_native_inputs(self):
         cases = [
-            ('x86_64-unknown-linux-musl', {'MOCK_MUSL_VERSION': 'not-a-version'}),
-            ('x86_64-unknown-linux-musl', {'MOCK_RUST_LIBDIR': shell_path(self.root / 'missing')}),
-            ('aarch64-unknown-linux-gnu', {'MOCK_PACKAGE_VERSION': '2.35-0ubuntu1'}),
-            ('aarch64-unknown-linux-gnu', {'MOCK_OWNER': 'another-package'}),
-            ('armv7-unknown-linux-gnueabihf', {'MOCK_GLIBC_ARCHIVE': 'libc.a'}),
-            ('x86_64-unknown-linux-gnu', {}),
+            ('x86_64-unknown-linux-musl', {'MOCK_MUSL_VERSION': 'not-a-version'}, 'invalid musl version'),
+            (
+                'x86_64-unknown-linux-musl',
+                {'MOCK_RUST_LIBDIR': shell_path(self.root / 'missing')},
+                'missing Rust target libc archive',
+            ),
+            (
+                'aarch64-unknown-linux-gnu',
+                {'MOCK_PACKAGE_VERSION': '2.35-0ubuntu1'},
+                'unrecognized glibc cross package version',
+            ),
+            ('aarch64-unknown-linux-gnu', {'MOCK_OWNER': 'another-package'}, 'unexpected libc archive owner'),
+            ('armv7-unknown-linux-gnueabihf', {'MOCK_GLIBC_ARCHIVE': 'libc.a'}, 'missing cross-compiler libc archive'),
+            ('x86_64-unknown-linux-gnu', {}, 'unsupported Linux target'),
         ]
         original_env = self.env.copy()
-        for target, updates in cases:
+        for target, updates, diagnostic in cases:
             with self.subTest(target=target, updates=updates):
                 self.env = original_env | updates
                 result = self.run_script(target)
                 self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f'Native libc inventory: {diagnostic}', result.stderr)
                 self.assertFalse(self.manifest.exists())
                 self.assertFalse(self.evidence.exists())
 
@@ -155,6 +193,7 @@ esac
         self.manifest.write_text('existing', encoding='utf-8')
         result = self.run_script('x86_64-unknown-linux-musl')
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Native libc inventory: manifest already exists', result.stderr)
         self.assertEqual(self.manifest.read_text(encoding='utf-8'), 'existing')
         self.assertFalse(self.evidence.exists())
 
