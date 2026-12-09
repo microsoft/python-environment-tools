@@ -1,7 +1,6 @@
 # DevDiv stable pipeline for PET.
 #
-# Migrated from the MonacoTools "python-environment-tools" stable definition (593, stable.yml).
-# Like that pipeline, it builds only from `release/<year>.<build>` tags; the shared stable template
+# This pipeline builds only from `release/<year>.<build>` tags; the shared stable template
 # fails the run for any other ref. The build, real signing, NOTICE, APIScan, and `bin-<target>`
 # artifact logic lives in microsoft/pylance-eng's shared Rust binary template
 # (azure-pipelines/rust-binary/stable.yml).
