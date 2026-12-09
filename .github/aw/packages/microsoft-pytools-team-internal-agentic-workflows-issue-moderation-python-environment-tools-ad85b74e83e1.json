@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "package": "microsoft/pytools-team-internal/agentic-workflows/issue-moderation/python-environment-tools",
+  "source": "microsoft/pytools-team-internal/agentic-workflows/issue-moderation/python-environment-tools@a35c876c6d82568bc6df1d70865cc5acb75ee576",
+  "resolvedCommit": "a35c876c6d82568bc6df1d70865cc5acb75ee576",
+  "installer": "gh-aw v1.2.2",
+  "files": [
+    {
+      "source": "agentic-workflows/issue-moderation/python-environment-tools/issue-moderation.md",
+      "destination": ".github/workflows/issue-moderation.md",
+      "sha256": "b6cd21999eb70de8ed4beaa9cb5f16be41e85db52d23d4110110f48be9eab33a"
+    },
+    {
+      "source": "agentic-workflows/issue-moderation/common/issue-moderation.cjs",
+      "destination": ".github/workflows/shared/issue-moderation.cjs",
+      "sha256": "13b06bc1301ba4a3dcc1fb632bdc07c6e258f37745c8bb366100d7cb4127a8cf"
+    },
+    {
+      "source": "agentic-workflows/issue-moderation/common/issue-moderation.test.cjs",
+      "destination": ".github/workflows/shared/issue-moderation.test.cjs",
+      "sha256": "6571f0949a815f3748b3224a16a8057985abed48c405041dfaf1a3189208b7f3"
+    }
+  ]
+}
