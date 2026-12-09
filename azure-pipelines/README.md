@@ -1,11 +1,19 @@
-pre-release.yml: This should build from the `main` branch and publish to the Azure Pipeline feed. This will be consumed by extensions that are also doing pre-release builds. Signing is required on this build.
+# Azure Pipelines
 
-devdiv-pre-release.yml: DevDiv replacement for the MonacoTools `pre-release.yml` pipeline. It has the same triggers, build matrix, version suffix, and `bin-<target>` artifacts. Like `pre-release.yml`, it only supplies parameters; the logic lives in the shared `microsoft/pylance-eng` template `azure-pipelines/rust-binary/pre-release.yml` (referenced as the `templates` repository through the `Github-Pylance` service connection), which extends the MicroBuild 1ES template. That template defaults to this repository's `azure-pipelines/tsaoptions.json` and `azure-pipelines/signing` directory. Signing uses MicroBuild through `signing/sign.proj`: Windows `pet.exe` is signed with Microsoft400 in its build job, and all macOS `pet` binaries are signed with MacDeveloperHarden and notarized with 8020 in a single job. Linux binaries are not signed.
+## Pre-release
 
-The DevDiv pipeline runs APIScan on the x64 Windows artifact and uploads results to TSA using `tsaoptions.json`. The `VSEng-APIScanSC` service connection must be authorized for the pipeline. Before disabling Monaco pipeline 591, merge this pipeline to `main`, set DevDiv definition 28980's default branch to `main`, verify a successful seven-target run, and migrate the Python Environments extension's pre-release consumer to the DevDiv artifacts.
+[`devdiv-pre-release.yml`](devdiv-pre-release.yml) configures the [DevDiv pre-release pipeline](https://dev.azure.com/devdiv/DevDiv/_build?definitionId=28980) for pushes to `main` and a weekly schedule. It publishes `bin-<target>` artifacts for extension pre-release builds. The shared `microsoft/pylance-eng` Rust template handles the build and signing. Windows `pet.exe` is signed with Microsoft400; macOS binaries are signed with MacDeveloperHarden and notarized with 8020. Linux binaries are not signed.
 
-stable.yml: This builds tags matching `release/<year>.<build>`, where `<year>` is four digits and `<build>` is numeric, and publishes to the Azure Pipeline feed. The pipeline is triggered when a matching tag is pushed to GitHub. This will be consumed by extensions when publishing stable builds. Signing is required on this build.
+The pipeline runs APIScan on the x64 Windows artifact and uploads results to TSA using `tsaoptions.json`. The `VSEng-APIScanSC` service connection must be authorized for the pipeline.
 
-playground.yml: This pipeline is for engineering/testing purposes so we can do fixes and tests without affecting the pipeline feeds. This will not publish to the Azure Pipeline feed. Signing is not required on this build.
+## Stable release
 
-devdiv-stable.yml: DevDiv replacement for the MonacoTools `stable.yml` pipeline (593). Like `stable.yml`, it builds only from `release/<year>.<build>` tags and has the same build matrix and `bin-<target>` artifacts, with no version suffix. It extends the shared `microsoft/pylance-eng` template `azure-pipelines/rust-binary/stable.yml`, which always uses real signing and fails every build job when the source ref does not match the release tag pattern. Keep Monaco 593 enabled until a DevDiv stable run from a real release tag has been verified and the vscode-python stable pipeline consumes the DevDiv artifacts.
+[`devdiv-stable.yml`](devdiv-stable.yml) configures the [DevDiv stable pipeline](https://dev.azure.com/devdiv/DevDiv/_build?definitionId=29005). It produces signed Windows and macOS binaries and `bin-<target>` artifacts without a version suffix. The shared Rust template requires a tag matching `release/<year>.<build>` (a four-digit year and a numeric build).
+
+1. Create and push the release tag for the intended commit on `main`.
+2. Check DevDiv for a run on that exact tag. The YAML matches `release/*` tags, but do not rely on automatic queueing. If no release run was queued, select **Run pipeline**, choose the tag (not `main`) under **Branch/tag**, and leave the default target matrix selected. If a release run already exists, use that run or investigate any failures before retrying.
+3. Verify that the run succeeded for the tagged commit, has the `pet-stable-release` build tag, and contains all seven `bin-<target>` artifacts. The Python stable pipeline consumes the latest successful DevDiv run with that build tag.
+
+## Playground
+
+[`playground.yml`](playground.yml) is a manual, unsigned test pipeline that does not publish to the pipeline feeds.
