@@ -69,3 +69,8 @@ extends:
       - template: /azure-pipelines/templates/native-libc-provenance.yml@self
         parameters:
           rustVersion: ms-prod-1.99
+
+    artifactVerificationSteps:
+      - template: /azure-pipelines/templates/artifact-sbom-verification.yml@self
+        parameters:
+          rustVersion: ms-prod-1.99
