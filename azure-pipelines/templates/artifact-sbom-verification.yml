@@ -1,0 +1,58 @@
+# PET artifact verification steps that check a downloaded `bin-<target>` SBOM offline.
+#
+# Both DevDiv callers pass these as the shared pylance-eng rust-binary template's
+# artifactVerificationSteps, which run in one VerifyArtifact_<target> job per target after
+# `bin-<target>` is downloaded to $(ArtifactDir) and this repository is checked out.
+# The template's DevDiv toolchain and Cargo feed are repeated here so `cargo tree` can list the
+# crates this target builds (Cargo.lock alone has every platform's).
+
+parameters:
+  # Must match the rustVersion passed to the shared template.
+  - name: rustVersion
+    type: string
+  - name: rustToolchainFeed
+    type: string
+    default: https://pkgs.dev.azure.com/devdiv/_packaging/Rust/nuget/v3/index.json
+
+steps:
+  - task: RustInstaller@1
+    displayName: Install Rust toolchain
+    inputs:
+      rustVersion: ${{ parameters.rustVersion }}
+      toolchainFeed: ${{ parameters.rustToolchainFeed }}
+  - bash: |
+      set -euo pipefail
+      feed='sparse+https://pkgs.dev.azure.com/devdiv/DevDiv/_packaging/Pylance_PublicPackages/Cargo/index/'
+      mkdir -p .cargo
+      printf '[registries.devdiv]\nindex = "%s"\n\n[source.crates-io]\nreplace-with = "devdiv"\n\n[source.devdiv]\nregistry = "%s"\n' \
+        "$feed" "$feed" > .cargo/config.toml
+    displayName: Use DevDiv Cargo feed
+  - task: CargoAuthenticate@0
+    displayName: Authenticate with Azure Artifacts
+    inputs:
+      configFile: .cargo/config.toml
+  - bash: |
+      set -euo pipefail
+      cargo tree --locked -p pet --target "$ARTIFACT_TARGET" -e normal,build --prefix none --format '{p}' > cargo-tree.txt
+      wc -l cargo-tree.txt
+    displayName: List target Cargo crates
+    env:
+      ARTIFACT_TARGET: $(ArtifactTarget)
+  - task: UsePythonVersion@0
+    displayName: Use Python 3
+    inputs:
+      versionSpec: 3.x
+  - bash: |
+      set -euo pipefail
+      args=()
+      case "$ARTIFACT_TARGET" in
+        *-windows-*) binary=pet.exe ;;
+        *-linux-*) binary=pet; args+=(--native-libc) ;;
+        *) binary=pet ;;
+      esac
+      python azure-pipelines/scripts/verify_artifact_sbom.py "$ARTIFACT_DIR" "$ARTIFACT_TARGET" \
+        --binary "$binary" --cargo-lock Cargo.lock --cargo-tree cargo-tree.txt ${args[@]+"${args[@]}"}
+    displayName: Verify artifact SBOM
+    env:
+      ARTIFACT_DIR: $(ArtifactDir)
+      ARTIFACT_TARGET: $(ArtifactTarget)

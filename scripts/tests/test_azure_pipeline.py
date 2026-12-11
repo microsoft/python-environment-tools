@@ -82,6 +82,20 @@ class NativeLibcProvenanceTests(unittest.TestCase):
                     pre_build,
                 )
 
+    def test_callers_verify_artifact_sboms_with_the_build_toolchain(self):
+        for name in self.CALLERS:
+            with self.subTest(caller=name):
+                caller = read(PIPELINES / name)
+                pinned = re.search(r'(?m)^    rustVersion: (\S+)$', caller)
+                self.assertIsNotNone(pinned)
+                verification = caller[caller.index('    artifactVerificationSteps:\n'):]
+                self.assertEqual(
+                    verification,
+                    '    artifactVerificationSteps:\n'
+                    '      - template: /azure-pipelines/templates/artifact-sbom-verification.yml@self\n'
+                    f'        parameters:\n          rustVersion: {pinned.group(1)}\n',
+                )
+
     def test_every_default_linux_target_has_a_libc_inventory(self):
         writer = read(PIPELINES / 'scripts' / 'write-native-libc-manifest.sh')
         verifier = read(PIPELINES / 'scripts' / 'verify_artifact_sbom.py')
