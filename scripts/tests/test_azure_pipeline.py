@@ -60,5 +60,55 @@ class DevDivPipelineTests(unittest.TestCase):
         )
 
 
+class NativeLibcProvenanceTests(unittest.TestCase):
+    CALLERS = ('devdiv-pre-release.yml', 'devdiv-stable.yml')
+
+    def setUp(self):
+        self.template = read(PIPELINES / 'templates' / 'native-libc-provenance.yml')
+
+    def linux_targets(self, caller):
+        return re.findall(r'- name: linux\n\s+target: (\S+)', caller)
+
+    def test_callers_record_libc_with_the_build_toolchain(self):
+        for name in self.CALLERS:
+            with self.subTest(caller=name):
+                caller = read(PIPELINES / name)
+                pinned = re.search(r'(?m)^    rustVersion: (\S+)$', caller)
+                self.assertIsNotNone(pinned)
+                pre_build = caller[caller.index('    preBuildSteps:'):]
+                self.assertIn(
+                    '- template: /azure-pipelines/templates/native-libc-provenance.yml@self\n'
+                    f'        parameters:\n          rustVersion: {pinned.group(1)}\n',
+                    pre_build,
+                )
+
+    def test_every_default_linux_target_has_a_libc_inventory(self):
+        writer = read(PIPELINES / 'scripts' / 'write-native-libc-manifest.sh')
+        verifier = read(PIPELINES / 'scripts' / 'verify_artifact_sbom.py')
+        for name in self.CALLERS:
+            targets = self.linux_targets(read(PIPELINES / name))
+            self.assertEqual(len(targets), 3)
+            for target in targets:
+                with self.subTest(caller=name, target=target):
+                    self.assertIn(target, self.template)
+                    self.assertIn(f'    {target})', writer)
+                    self.assertIn(f"'{target}':", verifier)
+
+    def test_steps_run_only_on_linux_and_write_detected_and_published_paths(self):
+        steps = self.template[self.template.index('steps:'):]
+        conditions = re.findall(r'condition: (.+)', steps)
+        self.assertEqual(len(conditions), 4)
+        for condition in conditions:
+            self.assertTrue(
+                "eq(variables['Agent.OS'], 'Linux')" in condition or "variables['NativeLibcKind']" in condition,
+                condition,
+            )
+        self.assertIn('RELEASE_DIR: $(ReleaseDir)', steps)
+        self.assertIn('additionalTargets: $(NativeLibcTarget)', steps)
+        record = steps[steps.index('write-native-libc-manifest.sh'):]
+        self.assertIn('"$(Build.SourcesDirectory)/cgmanifest.json"', record)
+        self.assertIn('"$(ArtifactDir)/native-libc-evidence.json"', record)
+
+
 if __name__ == '__main__':
     unittest.main()
