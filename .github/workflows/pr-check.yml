@@ -56,7 +56,29 @@ jobs:
 
       - name: Homebrew Python
         if: startsWith( matrix.os, 'macos')
-        run: brew install python
+        run: |
+          if brew install python; then
+            exit 0
+          fi
+          # The Intel image's python.org framework links files such as bin/idle3.15 into
+          # /usr/local/bin that Homebrew's link_overwrite list does not cover. Replace only those
+          # framework symlinks (the framework stays installed) and fail on any other conflict.
+          formula="$(brew info --json=v2 python | jq -r '.formulae[0].name')"
+          conflicts="$(brew link --overwrite --dry-run "$formula" | sed 's| -> .*||' | grep '^/' || true)"
+          if [[ -z "$conflicts" ]]; then
+            echo "brew install python failed without python.org link conflicts" >&2
+            exit 1
+          fi
+          while IFS= read -r path; do
+            target="$(readlink "$path" || true)"
+            if [[ "$target" != /Library/Frameworks/Python.framework/* ]]; then
+              echo "Refusing to overwrite $path (target: ${target:-not a symlink})" >&2
+              exit 1
+            fi
+            echo "Replacing python.org link $path -> $target"
+          done <<< "$conflicts"
+          brew link --overwrite "$formula"
+          "$(brew --prefix "$formula")/bin/python3" --version
         shell: bash
 
       - name: Add Conda to PATH
