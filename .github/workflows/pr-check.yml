@@ -57,40 +57,14 @@ jobs:
       - name: Homebrew Python
         if: startsWith( matrix.os, 'macos')
         run: |
-          if brew install python; then
-            exit 0
+          # Use a Homebrew Python the image already provides. Installing a newer `python` next to it
+          # builds from source on Intel and collides with the image's python.org and Homebrew links.
+          installed="$(brew list --formula | grep '^python@3\.' || true)"
+          if [[ -n "$installed" ]]; then
+            brew list --versions $installed
+          else
+            brew install python
           fi
-          # The Intel image ships python.org framework links (e.g. bin/idle3.15) and links from an
-          # older Homebrew python@3.x keg (e.g. bin/pip3) that Homebrew's link_overwrite list does
-          # not cover. Replace only those links (the framework and old keg stay installed) and fail
-          # on any other conflict.
-          formula="$(brew info --json=v2 python | jq -r '.formulae[0].name')"
-          cellar="$(cd "$(brew --cellar)" && pwd -P)"
-          conflicts="$(brew link --overwrite --dry-run "$formula" | sed 's| -> .*||' | grep '^/' || true)"
-          if [[ -z "$conflicts" ]]; then
-            echo "brew install python failed without Python link conflicts" >&2
-            exit 1
-          fi
-          refused=0
-          while IFS= read -r path; do
-            target="$(readlink "$path" || true)"
-            if [[ -n "$target" ]]; then
-              # The image's links can be relative, e.g. ../../../Library/Frameworks/...
-              dir="$(cd "$(dirname "$path")" && cd "$(dirname "$target")" 2>/dev/null && pwd -P)" || dir=""
-              target="${dir:+$dir/$(basename "$target")}"
-            fi
-            if [[ "$target" == /Library/Frameworks/Python.framework/* || "$target" == "$cellar"/python@3.* ]]; then
-              echo "Replacing Python link $path -> $target"
-            else
-              echo "Refusing to overwrite $path (target: ${target:-not a resolvable symlink})" >&2
-              refused=1
-            fi
-          done <<< "$conflicts"
-          if (( refused )); then
-            exit 1
-          fi
-          brew link --overwrite "$formula"
-          "$(brew --prefix "$formula")/bin/python3" --version
         shell: bash
 
       - name: Add Conda to PATH
