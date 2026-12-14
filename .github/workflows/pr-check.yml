@@ -71,8 +71,13 @@ jobs:
           fi
           while IFS= read -r path; do
             target="$(readlink "$path" || true)"
+            if [[ -n "$target" ]]; then
+              # The image's links are relative, e.g. ../../../Library/Frameworks/...
+              dir="$(cd "$(dirname "$path")" && cd "$(dirname "$target")" 2>/dev/null && pwd -P)" || dir=""
+              target="${dir:+$dir/$(basename "$target")}"
+            fi
             if [[ "$target" != /Library/Frameworks/Python.framework/* ]]; then
-              echo "Refusing to overwrite $path (target: ${target:-not a symlink})" >&2
+              echo "Refusing to overwrite $path (target: ${target:-not a resolvable symlink})" >&2
               exit 1
             fi
             echo "Replacing python.org link $path -> $target"
