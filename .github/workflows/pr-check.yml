@@ -56,7 +56,15 @@ jobs:
 
       - name: Homebrew Python
         if: startsWith( matrix.os, 'macos')
-        run: brew install python
+        run: |
+          # Use a Homebrew Python the image already provides. Installing a newer `python` next to it
+          # builds from source on Intel and collides with the image's python.org and Homebrew links.
+          installed="$(brew list --formula | grep '^python@3\.' || true)"
+          if [[ -n "$installed" ]]; then
+            brew list --versions $installed
+          else
+            brew install python
+          fi
         shell: bash
 
       - name: Add Conda to PATH

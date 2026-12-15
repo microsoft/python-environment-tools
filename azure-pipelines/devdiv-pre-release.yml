@@ -73,48 +73,7 @@ extends:
         parameters:
           rustVersion: ms-prod-1.99
 
-    # Requires microsoft/pylance-eng#14 (artifactVerificationSteps); template expansion fails against
-    # a pylance-eng ref without it. The template's DevDiv toolchain and Cargo feed are repeated here
-    # so `cargo tree` can list the crates this target builds (Cargo.lock alone has every platform's).
     artifactVerificationSteps:
-      - task: RustInstaller@1
-        displayName: Install Rust toolchain
-        inputs:
+      - template: /azure-pipelines/templates/artifact-sbom-verification.yml@self
+        parameters:
           rustVersion: ms-prod-1.99
-          toolchainFeed: https://pkgs.dev.azure.com/devdiv/_packaging/Rust/nuget/v3/index.json
-      - bash: |
-          set -euo pipefail
-          feed='sparse+https://pkgs.dev.azure.com/devdiv/DevDiv/_packaging/Pylance_PublicPackages/Cargo/index/'
-          mkdir -p .cargo
-          printf '[registries.devdiv]\nindex = "%s"\n\n[source.crates-io]\nreplace-with = "devdiv"\n\n[source.devdiv]\nregistry = "%s"\n' \
-            "$feed" "$feed" > .cargo/config.toml
-        displayName: Use DevDiv Cargo feed
-      - task: CargoAuthenticate@0
-        displayName: Authenticate with Azure Artifacts
-        inputs:
-          configFile: .cargo/config.toml
-      - bash: |
-          set -euo pipefail
-          cargo tree --locked -p pet --target "$ARTIFACT_TARGET" -e normal,build --prefix none --format '{p}' > cargo-tree.txt
-          wc -l cargo-tree.txt
-        displayName: List target Cargo crates
-        env:
-          ARTIFACT_TARGET: $(ArtifactTarget)
-      - task: UsePythonVersion@0
-        displayName: Use Python 3
-        inputs:
-          versionSpec: 3.x
-      - bash: |
-          set -euo pipefail
-          args=()
-          case "$ARTIFACT_TARGET" in
-            *-windows-*) binary=pet.exe ;;
-            *-linux-*) binary=pet; args+=(--native-libc) ;;
-            *) binary=pet ;;
-          esac
-          python azure-pipelines/scripts/verify_artifact_sbom.py "$ARTIFACT_DIR" "$ARTIFACT_TARGET" \
-            --binary "$binary" --cargo-lock Cargo.lock --cargo-tree cargo-tree.txt ${args[@]+"${args[@]}"}
-        displayName: Verify artifact SBOM
-        env:
-          ARTIFACT_DIR: $(ArtifactDir)
-          ARTIFACT_TARGET: $(ArtifactTarget)
