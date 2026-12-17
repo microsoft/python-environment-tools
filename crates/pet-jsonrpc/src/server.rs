@@ -116,7 +116,7 @@ impl<C> HandlersKeyedByMethodName<C> {
                     if let Some(handler) = self.requests.get(method) {
                         handler(self.context.clone(), id, params);
                     } else {
-                        eprint!("Failed to find handler for method: {method}");
+                        log::error!("Failed to find handler for method: {method}");
                         (self.send_error)(
                             Some(&id),
                             -1,
@@ -126,12 +126,12 @@ impl<C> HandlersKeyedByMethodName<C> {
                 } else if let Some(handler) = self.notifications.get(method) {
                     handler(self.context.clone(), params);
                 } else {
-                    eprint!("Failed to find handler for method: {method}");
+                    log::error!("Failed to find handler for method: {method}");
                 }
             }
             None => {
                 let message = Value::Object(message);
-                eprint!("Failed to get method from message: {message}");
+                log::error!("Failed to get method from message: {message}");
                 (self.send_error)(
                     id.as_ref(),
                     -3,

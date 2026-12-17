@@ -539,7 +539,7 @@ Sent by the server to log messages
 
 _Notification_:
 
-- method: `resolve`
+- method: `log`
 - params: `LogParams` defined as below.
 
 ```typescript
