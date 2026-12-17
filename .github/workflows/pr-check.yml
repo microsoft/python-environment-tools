@@ -15,6 +15,9 @@ on:
       - release-*
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   tests:
     # Very generic tests, we don't verify whether the envs are discovered correctly or not.
@@ -43,15 +46,25 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set Python to PATH
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Homebrew Python
         if: startsWith( matrix.os, 'macos')
-        run: brew install python
+        run: |
+          # Use a Homebrew Python the image already provides. Installing a newer `python` next to it
+          # builds from source on Intel and collides with the image's python.org and Homebrew links.
+          installed="$(brew list --formula | grep '^python@3\.' || true)"
+          if [[ -n "$installed" ]]; then
+            brew list --versions $installed
+          else
+            brew install python
+          fi
         shell: bash
 
       - name: Add Conda to PATH
@@ -126,7 +139,8 @@ jobs:
       - name: Install pyenv (Windows)
         if: startsWith( matrix.os, 'windows')
         run: |
-          Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/pyenv-win/pyenv-win/master/pyenv-win/install-pyenv-win.ps1" -OutFile "./install-pyenv-win.ps1"; &"./install-pyenv-win.ps1"
+          git -c core.autocrlf=false clone --depth 1 --branch master https://github.com/pyenv-win/pyenv-win.git "$env:USERPROFILE\.pyenv"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to clone pyenv-win" }
           $pyenvBin = "$env:USERPROFILE\.pyenv\pyenv-win\bin"
           echo "$pyenvBin" >> $env:GITHUB_PATH
           echo "PYENV_ROOT=$env:USERPROFILE\.pyenv" >> $env:GITHUB_ENV
@@ -183,7 +197,7 @@ jobs:
 
       # region Pixi
       - name: Install Pixi
-        uses: prefix-dev/setup-pixi@ad1da6449d9e506fd127fd67ab2d054a769f6a94 # v0.11.2
+        uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
         with:
           run-install: false
 
@@ -200,7 +214,7 @@ jobs:
 
       # Rust
       - name: Rust Tool Chain setup
-        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # v1
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
@@ -256,25 +270,27 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # region Setup Poetry
       - name: Set Python 3.x to PATH
         if: startsWith( matrix.feature, 'ci-poetry')
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Set Python 3.12 to PATH
         if: startsWith( matrix.feature, 'ci-poetry')
         id: setupPython312
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Set Python 3.11 to PATH
         if: startsWith( matrix.feature, 'ci-poetry')
         id: setupPython311
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
 
@@ -373,7 +389,7 @@ jobs:
 
       # Rust
       - name: Rust Tool Chain setup
-        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # v1
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
@@ -422,6 +438,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Homebrew
       - name: Homebrew Python
@@ -437,7 +455,7 @@ jobs:
 
       # Rust
       - name: Rust Tool Chain setup
-        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # v1
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
@@ -485,9 +503,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Rust Tool Chain setup
-        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # v1
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # v1
         with:
           toolchain: stable
           targets: ${{ matrix.target }}

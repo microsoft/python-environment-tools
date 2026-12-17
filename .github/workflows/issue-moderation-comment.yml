@@ -1,0 +1,43 @@
+name: Issue moderation author response
+
+# Installed from the shared issue-moderation gh-aw package; change the package
+# source rather than this copy. When the human issue author comments on their
+# own open issue, remove only info-needed without AI or another response.
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  acknowledge_author_comment:
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.event.action == 'created' &&
+      !github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
+      github.event.comment.user.type == 'User' &&
+      github.event.sender.id == github.event.comment.user.id &&
+      github.event.comment.user.id == github.event.issue.user.id &&
+      contains(github.event.issue.labels.*.name, 'info-needed')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: .github/workflows/shared
+
+      - name: Acknowledge the issue author's response
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const path = require('node:path');
+            const { clearInfoNeededOnComment } = require(path.resolve('.github', 'workflows', 'shared', 'issue-moderation.cjs'));
+            const result = await clearInfoNeededOnComment({ github, context, core });
+            core.info(result.reason);
+            await core.summary.addRaw(result.reason).write();

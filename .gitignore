@@ -19,3 +19,8 @@ temp/
 docs/node_modules/
 docs/package.json
 docs/package-lock.jsonpr-status.json
+
+
+# Python bytecode
+__pycache__/
+*.py[cod]

@@ -2,6 +2,7 @@
 # Licensed under the MIT License.
 
 import copy
+import hashlib
 import json
 import os
 import re
@@ -62,6 +63,102 @@ def copy_measurement_helpers(directory: Path, revision: str) -> Path:
 
 
 class QualityWorkflowTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows workflow")
+    def test_windows_pyenv_setup_preserves_scripts_and_stops_on_clone_failure(self) -> None:
+        git = shutil.which("git")
+        pwsh = shutil.which("pwsh")
+        if not git or not pwsh:
+            self.skipTest("git and PowerShell 7 are required")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            upstream = root / "upstream"
+            binary_dir = upstream / "pyenv-win" / "bin"
+            binary_dir.mkdir(parents=True)
+            script_bytes = b"#!/bin/sh\nexit 0\n"
+            (binary_dir / "pyenv").write_bytes(script_bytes)
+            (binary_dir / "pyenv.bat").write_text("@exit /b 0\n", encoding="utf-8")
+            (upstream / ".version").write_text("3.1.1\n", encoding="utf-8")
+
+            env = os.environ.copy()
+            env.update({
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": str(root / "empty-gitconfig"),
+                "GIT_TERMINAL_PROMPT": "0",
+            })
+
+            def git_run(*args: str) -> None:
+                subprocess.run([git, *args], env=env, check=True, capture_output=True)
+
+            git_run("init", "--initial-branch=master", str(upstream))
+            git_run("-C", str(upstream), "add", ".")
+            git_run(
+                "-C", str(upstream), "-c", "user.name=Test", "-c",
+                "user.email=test@example.com", "commit", "-m", "fixture",
+            )
+
+            configs = {}
+            for succeeds, target in ((True, upstream), (False, root / "missing")):
+                config = root / f"gitconfig-{succeeds}"
+                git_run("config", "--file", str(config), "core.autocrlf", "true")
+                git_run(
+                    "config", "--file", str(config),
+                    f"url.{target.as_uri()}.insteadOf",
+                    "https://github.com/pyenv-win/pyenv-win.git",
+                )
+                configs[succeeds] = config
+
+            for workflow in ("pr-check.yml", "coverage.yml", "coverage-baseline.yml"):
+                step = workflow_steps(".github/workflows/" + workflow)["Install pyenv (Windows)"]
+                self.assertEqual(step_property(step, "shell"), "pwsh")
+                lines = step.split("        run: |\n", 1)[1].splitlines()
+                script_lines = []
+                for line in lines:
+                    if not line.startswith("          "):
+                        break
+                    script_lines.append(line[10:])
+                script = "\n".join(script_lines)
+                self.assertNotIn("install-pyenv-win.ps1", script)
+
+                for succeeds in (True, False):
+                    with self.subTest(workflow=workflow, clone_succeeds=succeeds):
+                        profile = root / f"{workflow}-{succeeds}"
+                        profile.mkdir()
+                        github_path = profile / "github-path"
+                        github_env = profile / "github-env"
+                        github_path.touch()
+                        github_env.touch()
+                        process_env = env | {
+                            "USERPROFILE": str(profile),
+                            "GITHUB_PATH": str(github_path),
+                            "GITHUB_ENV": str(github_env),
+                            "GIT_CONFIG_GLOBAL": str(configs[succeeds]),
+                        }
+                        result = subprocess.run(
+                            [pwsh, "-NoProfile", "-NonInteractive", "-Command",
+                             '$ErrorActionPreference = "Stop"\n' + script],
+                            env=process_env, capture_output=True, text=True, timeout=30,
+                        )
+                        if succeeds:
+                            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                            pyenv_root = profile / ".pyenv"
+                            self.assertEqual(
+                                (pyenv_root / "pyenv-win" / "bin" / "pyenv").read_bytes(),
+                                script_bytes,
+                            )
+                            self.assertEqual(
+                                github_path.read_text(encoding="utf-8").splitlines(),
+                                [str(pyenv_root / "pyenv-win" / "bin")],
+                            )
+                            self.assertEqual(
+                                github_env.read_text(encoding="utf-8").splitlines(),
+                                [f"PYENV_ROOT={pyenv_root}"],
+                            )
+                        else:
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertEqual(github_path.read_bytes(), b"")
+                            self.assertEqual(github_env.read_bytes(), b"")
+
     def test_linux_conda_setup_does_not_create_or_activate_an_extra_environment(self) -> None:
         for workflow in (
             "pr-check.yml", "coverage.yml", "coverage-baseline.yml",
@@ -228,6 +325,155 @@ class QualityWorkflowTests(unittest.TestCase):
                 )
             ),
         )
+
+    def test_workflow_tokens_have_only_required_permissions(self) -> None:
+        for workflow, expected in (
+            ("build.yml", {"contents": "read"}),
+            ("pr-check.yml", {"contents": "read"}),
+            ("coverage.yml", {"contents": "read", "pull-requests": "write"}),
+            ("perf-tests.yml", {"contents": "read", "pull-requests": "write"}),
+        ):
+            with self.subTest(workflow=workflow):
+                text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+                match = re.search(
+                    r"(?m)^permissions:\n((?:  [a-z-]+: [a-z]+\n)+)", text
+                )
+                self.assertIsNotNone(match)
+                assert match is not None
+                self.assertEqual(
+                    dict(re.findall(r"(?m)^  ([a-z-]+): ([a-z]+)$", match.group(1))),
+                    expected,
+                )
+
+    def test_issue_moderation_live_writes_are_constrained_and_pinned(self) -> None:
+        workflow_dir = ROOT / ".github" / "workflows"
+        source = (workflow_dir / "issue-moderation.md").read_text(encoding="utf-8")
+        comment_cleanup = (workflow_dir / "issue-moderation-comment.yml").read_text(
+            encoding="utf-8"
+        )
+        lock = (workflow_dir / "issue-moderation.lock.yml").read_text(
+            encoding="utf-8"
+        )
+
+        def jobs_with_issue_write(workflow: str) -> set[str]:
+            jobs = workflow.split("\njobs:\n", 1)[1]
+            current = None
+            writable = set()
+            for line in jobs.splitlines():
+                match = re.fullmatch(r"  ([A-Za-z0-9_-]+):", line)
+                if match:
+                    current = match.group(1)
+                elif re.match(r"^      issues: write(?:\s+#.*)?$", line):
+                    assert current is not None
+                    writable.add(current)
+            return writable
+
+        ownership_files = list(
+            (ROOT / ".github" / "aw" / "packages").glob("*.json")
+        )
+        self.assertEqual(len(ownership_files), 1)
+        ownership = json.loads(ownership_files[0].read_text(encoding="utf-8"))
+        metadata = json.loads(lock.splitlines()[0].removeprefix("# gh-aw-metadata: "))
+        manifest = json.loads(lock.splitlines()[1].removeprefix("# gh-aw-manifest: "))
+
+        self.assertEqual(ownership["installer"], "gh-aw v1.2.2")
+        self.assertRegex(ownership["resolvedCommit"], r"^[0-9a-f]{40}$")
+        self.assertIn(f'source-sha: "{ownership["resolvedCommit"]}"', source)
+        expected_destinations = {
+            ".github/workflows/issue-moderation-comment.yml",
+            ".github/workflows/issue-moderation.md",
+            ".github/workflows/shared/issue-moderation.cjs",
+            ".github/workflows/shared/issue-moderation.test.cjs",
+        }
+        self.assertEqual(
+            {entry["destination"] for entry in ownership["files"]},
+            expected_destinations,
+        )
+        for entry in ownership["files"]:
+            committed = subprocess.run(
+                ["git", "show", f"HEAD:{entry['destination']}"],
+                cwd=ROOT,
+                check=True,
+                stdout=subprocess.PIPE,
+            ).stdout
+            digest = hashlib.sha256(committed).hexdigest()
+            self.assertEqual(digest, entry["sha256"])
+
+        self.assertEqual(metadata["compiler_version"], "v1.2.2")
+        runtime = next(
+            action
+            for action in manifest["actions"]
+            if action["repo"] == "github/gh-aw-actions/setup"
+        )
+        self.assertEqual(
+            runtime["sha"], "53d0749e19424a918acd82b4d140264ce48f2f14"
+        )
+        self.assertNotIn("  staged: true\n", source)
+        self.assertIn("This repository runs the workflow live.", source)
+        for report in (
+            "report-missing-tool",
+            "report-missing-data",
+            "report-incomplete",
+        ):
+            self.assertIn(f"  {report}:\n    create-issue: false", source)
+        self.assertIn("  report-failed-jobs: false\n", source)
+        self.assertIn("  report-failure-as-issue: false\n", source)
+        self.assertIn("    report-as-issue: false\n", source)
+        self.assertIn("  github-token: ${{ secrets.GITHUB_TOKEN }}\n", source)
+
+        self.assertEqual(jobs_with_issue_write(lock), {"moderation_action"})
+        self.assertEqual(lock.count("issues: write"), 1)
+        self.assertRegex(lock, r"(?m)^\s+issues:\s+read\b")
+        self.assertNotRegex(lock, r"(?m)^\s+GH_AW_SAFE_OUTPUTS_STAGED:")
+        self.assertIn('GH_AW_MISSING_TOOL_CREATE_ISSUE: "false"', lock)
+        self.assertIn('GH_AW_FAILURE_REPORT_AS_ISSUE: "false"', lock)
+        self.assertIn('GH_AW_NOOP_REPORT_AS_ISSUE: "false"', lock)
+        self.assertIn('GH_AW_REPORT_INCOMPLETE_CREATE_ISSUE: "false"', lock)
+        self.assertIn('GH_AW_GITHUB_TOKEN_SOURCE: "github_actions"', lock)
+
+        self.assertIn("on:\n  issue_comment:\n    types: [created]", comment_cleanup)
+        self.assertIn("permissions: {}\n", comment_cleanup)
+        self.assertEqual(
+            jobs_with_issue_write(comment_cleanup), {"acknowledge_author_comment"}
+        )
+        self.assertEqual(comment_cleanup.count("issues: write"), 1)
+        self.assertIn("!github.event.issue.pull_request", comment_cleanup)
+        self.assertIn("github.event.issue.state == 'open'", comment_cleanup)
+        self.assertIn(
+            "github.event.comment.user.id == github.event.issue.user.id",
+            comment_cleanup,
+        )
+        self.assertIn(
+            "contains(github.event.issue.labels.*.name, 'info-needed')",
+            comment_cleanup,
+        )
+        self.assertIn("clearInfoNeededOnComment", comment_cleanup)
+
+        self.assertEqual(
+            (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines(),
+            [".github/workflows/*.lock.yml linguist-generated=true"],
+        )
+        dependabot = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "- dependency-name: 'github/gh-aw-actions/*' # Managed by gh aw compile. "
+            "Version-locked to the gh-aw compiler; do not bump.",
+            dependabot,
+        )
+        self.assertFalse(
+            (ROOT / ".github" / "skills" / "agentic-workflows" / "SKILL.md").exists()
+        )
+
+    def test_checkout_tokens_are_not_persisted_after_fetch(self) -> None:
+        for workflow in ("build.yml", "lint.yml", "perf-baseline.yml", "pr-check.yml"):
+            text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+            checkouts = [
+                step for step in re.split(r"(?m)^      - name: ", text)[1:]
+                if re.search(r"(?m)^        uses: actions/checkout@", step)
+            ]
+            with self.subTest(workflow=workflow):
+                self.assertTrue(checkouts)
+                for checkout in checkouts:
+                    self.assertRegex(checkout, r"(?m)^          persist-credentials: false$")
 
     def test_coverage_proof_and_source_reports_are_required_and_uploaded(self) -> None:
         for workflow in ("coverage.yml", "coverage-baseline.yml", "coverage-macos.yml"):
