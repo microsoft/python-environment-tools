@@ -15,7 +15,11 @@ use pet_core::{
 use pet_fs::path::resolve_symlink;
 use pet_python_utils::executable::find_executables;
 use pet_virtualenv::is_virtualenv;
-use std::{fs, path::PathBuf, thread};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    thread,
+};
 use sym_links::is_homebrew_python;
 
 mod env_variables;
@@ -68,15 +72,17 @@ fn from(env: &PythonEnv) -> Option<PythonEnvironment> {
     // Thus we do not end up with two versions of python 3.10, i.e. the existing installation is not overwritten nor duplicated.
     // Hence we never end up reporting 3.10 for home brew (as mentioned when you try to resolve the exe it points to existing install, now homebrew).
     let exe = env.executable.clone();
-    let exe_file_name = exe.file_name()?;
-    let mut resolved_file = resolve_symlink(&exe).unwrap_or(exe.clone());
+
+    let link = resolve_symlink(&exe);
+    let mut resolved_file = link.clone().unwrap_or_else(|| exe.clone());
 
     // Possible the resolve exe needs to be resolved once again using canonicalize.
     // Sometimes a symlink points to another symlink, and we need to resolve it to get the real exe.
     // And for some reason even though they are symlinks, they are not resolved by `resolve_symlink`.
-    if let Some(resolved) = resolve_symlink(&exe).or(fs::canonicalize(&exe).ok()) {
-        if is_homebrew_python(&resolved) {
-            resolved_file = resolved;
+    let canonical = link.or_else(|| fs::canonicalize(&exe).ok());
+    if let Some(resolved) = &canonical {
+        if is_homebrew_python(resolved) {
+            resolved_file = resolved.clone();
         }
     }
 
@@ -96,7 +102,7 @@ fn from(env: &PythonEnv) -> Option<PythonEnvironment> {
         // Symlink  - /opt/homebrew/Frameworks/Python.framework/Versions/Current/bin/python3.12
         // SysPrefix- /opt/homebrew/opt/python@3.12/Frameworks/Python.framework/Versions/3.12
         get_python_info(
-            &PathBuf::from("/opt/homebrew/bin").join(exe_file_name),
+            &preferred_executable(Path::new("/opt/homebrew/bin"), &exe, canonical.as_deref())?,
             &resolved_file,
         )
     } else if resolved_file.starts_with("/home/linuxbrew/.linuxbrew") {
@@ -106,7 +112,11 @@ fn from(env: &PythonEnv) -> Option<PythonEnvironment> {
         // SysPrefix- /home/linuxbrew/.linuxbrew/Cellar/python@3.12/3.12.3
 
         get_python_info(
-            &PathBuf::from("/home/linuxbrew/.linuxbrew/bin").join(exe_file_name),
+            &preferred_executable(
+                Path::new("/home/linuxbrew/.linuxbrew/bin"),
+                &exe,
+                canonical.as_deref(),
+            )?,
             &resolved_file,
         )
     } else if resolved_file.starts_with("/usr/local/Cellar") {
@@ -116,12 +126,24 @@ fn from(env: &PythonEnv) -> Option<PythonEnvironment> {
         // Real exe - /usr/local/Cellar/python@3.8/3.8.20/Frameworks/Python.framework/Versions/3.8/bin/python3.8
         // SysPrefix- /usr/local/Cellar/python@3.8/3.8.20/Frameworks/Python.framework/Versions/3.8
         get_python_info(
-            &PathBuf::from("/usr/local/bin").join(exe_file_name),
+            &preferred_executable(Path::new("/usr/local/bin"), &exe, canonical.as_deref())?,
             &resolved_file,
         )
     } else {
         None
     }
+}
+
+fn preferred_executable(bin: &Path, discovered: &Path, resolved: Option<&Path>) -> Option<PathBuf> {
+    let candidate = bin.join(discovered.file_name()?);
+    // A formula's libexec/bin alias may be absent from the prefix or point to
+    // another Python version. Keep path-only inference for unresolved inputs.
+    if let Some(target) = resolved {
+        if fs::canonicalize(&candidate).ok().as_deref() != Some(target) {
+            return Some(discovered.to_path_buf());
+        }
+    }
+    Some(candidate)
 }
 
 impl Locator for Homebrew {
@@ -175,6 +197,36 @@ impl Locator for Homebrew {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[cfg(unix)]
+    #[test]
+    fn prefix_alias_must_point_to_the_discovered_interpreter() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempdir().unwrap();
+        let bin = root.path().join("bin");
+        let libexec = root.path().join("libexec/bin");
+        let target = root.path().join("python3.15");
+        let other = root.path().join("python3.14");
+        fs::create_dir(&bin).unwrap();
+        fs::create_dir_all(&libexec).unwrap();
+        fs::write(&target, b"").unwrap();
+        fs::write(&other, b"").unwrap();
+        for name in ["python", "python3", "python3.15"] {
+            let discovered = libexec.join(name);
+            symlink(&target, &discovered).unwrap();
+            let resolved = fs::canonicalize(&discovered).unwrap();
+            let candidate = bin.join(name);
+            let preferred = || preferred_executable(&bin, &discovered, Some(&resolved)).unwrap();
+
+            assert_eq!(preferred(), discovered);
+            symlink(&other, &candidate).unwrap();
+            assert_eq!(preferred(), discovered);
+            fs::remove_file(&candidate).unwrap();
+            symlink(&target, &candidate).unwrap();
+            assert_eq!(preferred(), candidate);
+        }
+    }
 
     struct TestEnvironment {
         homebrew_prefix: Option<String>,
