@@ -160,7 +160,9 @@ interface ConfigureParams {
    *
    * Glob patterns are supported (e.g., `/home/user/projects/*`). Avoid recursive `**` patterns when a single-level pattern is sufficient.
    * Expansion is limited to 1,024 distinct brace-expanded patterns and 10,000
-   * filesystem candidates per configured field. Invalid patterns, traversal failures, and
+   * filesystem candidates per configured field. A permission denial while looking up or
+   * opening a wildcard-discovered path counts as no match. An inaccessible explicit
+   * search root still fails traversal. Invalid patterns, other traversal failures, and
    * exceeded limits fail the configure request; PET does not apply a partial configuration.
    */
   workspaceDirectories?: string[];
@@ -172,7 +174,7 @@ interface ConfigureParams {
    *
    * Values identify directories that contain environments. Glob patterns are supported (e.g., `<root>/envs`, `<root>/*/envs`).
    * Avoid recursive patterns such as `<root>/**/envs`: they can traverse large directory trees.
-   * The same 1,024-pattern and 10,000-candidate limits apply to these patterns.
+   * The same expansion limits and permission handling as workspaceDirectories apply.
    */
   environmentDirectories?: string[];
   /**
@@ -281,7 +283,10 @@ including names containing a lone `]`, retain normal filesystem lookup semantics
 Expansion allows at most 1,024 distinct brace-expanded patterns and 10,000
 filesystem candidates per request. Brace expansion also stops after 10,000 work steps
 per input pattern, counting each pending pattern and each alternative before formatting
-or deduplication (including duplicate alternatives). Invalid patterns, traversal failures, or exceeded
+or deduplication (including duplicate alternatives). As in configure, a permission
+denial during lookup or opening a directory discovered through a wildcard counts
+as no match. Explicit search roots and errors while iterating an open directory
+retain strict error handling. Invalid patterns, other traversal failures, or exceeded
 limits return a JSON-RPC error (`-4`) and no partial refresh inventory. Limits are
 checked between filesystem entries; they are not a timeout and cannot interrupt an
 operating-system filesystem call already in progress.

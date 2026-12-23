@@ -227,30 +227,39 @@ fn traversal_error(pattern: &str, error: io::Error) -> GlobExpansionError {
     }
 }
 
-fn optional_metadata(
-    result: io::Result<std::fs::Metadata>,
-    pattern: &str,
-) -> Result<Option<std::fs::Metadata>, GlobExpansionError> {
-    match result {
-        Ok(metadata) => Ok(Some(metadata)),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(None)
+#[derive(Clone, Copy)]
+enum PathOrigin {
+    Explicit,
+    Wildcard,
+}
+
+impl PathOrigin {
+    // Inaccessible wildcard candidates are not usable environments. A failure
+    // to traverse an explicitly configured search root must still be reported.
+    fn lookup<T>(
+        self,
+        result: io::Result<T>,
+        pattern: &str,
+    ) -> Result<Option<T>, GlobExpansionError> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(error) => match error.kind() {
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => Ok(None),
+                io::ErrorKind::PermissionDenied if matches!(self, Self::Wildcard) => Ok(None),
+                _ => Err(traversal_error(pattern, error)),
+            },
         }
-        Err(error) => Err(traversal_error(pattern, error)),
+    }
+
+    fn is_directory(self, path: &Path, pattern: &str) -> Result<bool, GlobExpansionError> {
+        Ok(self
+            .lookup(std::fs::metadata(path), pattern)?
+            .is_some_and(|metadata| metadata.is_dir()))
     }
 }
 
-fn path_is_directory(path: &Path, pattern: &str) -> Result<bool, GlobExpansionError> {
-    Ok(optional_metadata(std::fs::metadata(path), pattern)?
-        .is_some_and(|metadata| metadata.is_dir()))
-}
-
 fn read_directory_bounded(
+    origin: PathOrigin,
     directory: &Path,
     pattern: &str,
     candidates_seen: &mut usize,
@@ -261,17 +270,8 @@ fn read_directory_bounded(
     } else {
         directory
     };
-    let entries = match std::fs::read_dir(filesystem_directory) {
-        Ok(entries) => entries,
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return Ok(Vec::new());
-        }
-        Err(error) => return Err(traversal_error(pattern, error)),
+    let Some(entries) = origin.lookup(std::fs::read_dir(filesystem_directory), pattern)? else {
+        return Ok(Vec::new());
     };
     let mut result = Vec::new();
     for entry in entries {
@@ -290,15 +290,15 @@ fn walk_bounded_glob(
     candidates_seen: &mut usize,
     candidate_limit: usize,
 ) -> Result<Vec<PathBuf>, GlobExpansionError> {
-    let mut pending = vec![(base, 0)];
+    let mut pending = vec![(base, 0, PathOrigin::Explicit)];
     let mut visited = HashSet::new();
     let mut results = Vec::new();
-    while let Some((base, index)) = pending.pop() {
+    while let Some((base, index, origin)) = pending.pop() {
         if !visited.insert((base.clone(), index)) {
             continue;
         }
         let Some(component) = components.get(index) else {
-            if let Some(metadata) = optional_metadata(std::fs::metadata(&base), pattern)? {
+            if let Some(metadata) = origin.lookup(std::fs::metadata(&base), pattern)? {
                 if !require_directory || metadata.is_dir() {
                     results.push(base);
                 }
@@ -310,24 +310,16 @@ fn walk_bounded_glob(
             BoundedGlobComponent::Literal(component) => {
                 increment_candidates(candidates_seen, candidate_limit)?;
                 let path = base.join(component);
-                let metadata = match std::fs::symlink_metadata(&path) {
-                    Ok(metadata) => metadata,
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                        ) =>
-                    {
-                        continue
-                    }
-                    Err(error) => return Err(traversal_error(pattern, error)),
+                let Some(metadata) = origin.lookup(std::fs::symlink_metadata(&path), pattern)?
+                else {
+                    continue;
                 };
                 let is_directory = metadata.is_dir()
-                    || (metadata.is_symlink() && path_is_directory(&path, pattern)?);
+                    || (metadata.is_symlink() && origin.is_directory(&path, pattern)?);
                 if is_last && (!require_directory || is_directory) {
                     results.push(path);
                 } else if is_directory {
-                    pending.push((path, index + 1));
+                    pending.push((path, index + 1, origin));
                 }
             }
             BoundedGlobComponent::Pattern(text, matcher) => {
@@ -336,44 +328,57 @@ fn walk_bounded_glob(
                         if matcher.matches(name) {
                             increment_candidates(candidates_seen, candidate_limit)?;
                             let path = base.join(name);
-                            if is_last && (!require_directory || path_is_directory(&path, pattern)?)
+                            if is_last
+                                && (!require_directory
+                                    || PathOrigin::Wildcard.is_directory(&path, pattern)?)
                             {
                                 results.push(path);
-                            } else if path_is_directory(&path, pattern)? {
-                                pending.push((path, index + 1));
+                            } else if PathOrigin::Wildcard.is_directory(&path, pattern)? {
+                                pending.push((path, index + 1, PathOrigin::Wildcard));
                             }
                         }
                     }
                 }
-                for entry in
-                    read_directory_bounded(&base, pattern, candidates_seen, candidate_limit)?
-                {
+                for entry in read_directory_bounded(
+                    origin,
+                    &base,
+                    pattern,
+                    candidates_seen,
+                    candidate_limit,
+                )? {
                     let name = entry.file_name();
                     // The glob crate skips non-UTF-8 names during wildcard matching.
                     if !name.to_str().is_some_and(|name| matcher.matches(name)) {
                         continue;
                     }
                     let path = base.join(name);
-                    if is_last && (!require_directory || path_is_directory(&path, pattern)?) {
+                    if is_last
+                        && (!require_directory
+                            || PathOrigin::Wildcard.is_directory(&path, pattern)?)
+                    {
                         results.push(path);
-                    } else if path_is_directory(&path, pattern)? {
-                        pending.push((path, index + 1));
+                    } else if PathOrigin::Wildcard.is_directory(&path, pattern)? {
+                        pending.push((path, index + 1, PathOrigin::Wildcard));
                     }
                 }
             }
             BoundedGlobComponent::Recursive => {
                 if !is_last {
-                    pending.push((base.clone(), index + 1));
+                    pending.push((base.clone(), index + 1, origin));
                 }
-                for entry in
-                    read_directory_bounded(&base, pattern, candidates_seen, candidate_limit)?
-                {
+                for entry in read_directory_bounded(
+                    origin,
+                    &base,
+                    pattern,
+                    candidates_seen,
+                    candidate_limit,
+                )? {
                     let path = base.join(entry.file_name());
-                    if path_is_directory(&path, pattern)? {
+                    if PathOrigin::Wildcard.is_directory(&path, pattern)? {
                         if is_last {
                             results.push(path.clone());
                         }
-                        pending.push((path, index));
+                        pending.push((path, index, PathOrigin::Wildcard));
                     }
                 }
             }
@@ -630,10 +635,47 @@ mod tests {
         assert_eq!(bounded, legacy, "pattern: {pattern}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn bounded_glob_keeps_readable_siblings_of_locked_directories() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let locked = root.join("locked");
+        let readable = root.join("readable/.venv");
+        fs::create_dir_all(&readable).unwrap();
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        for suffix in ["*/.venv", "*/*", "**/.venv"] {
+            let matches =
+                expand_glob_patterns_bounded(&[root.join(suffix)], DEFAULT_GLOB_EXPANSION_LIMITS)
+                    .unwrap();
+            assert_eq!(matches, std::slice::from_ref(&readable), "{suffix}");
+        }
+        // Privileged processes can still read mode-000 directories.
+        if fs::read_dir(&locked).is_err_and(|err| err.kind() == io::ErrorKind::PermissionDenied) {
+            assert!(matches!(
+                expand_glob_patterns_bounded(&[locked.join("*")], DEFAULT_GLOB_EXPANSION_LIMITS),
+                Err(GlobExpansionError::Traversal { .. })
+            ));
+        }
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
     #[test]
     fn bounded_metadata_errors_are_not_partial_success() {
+        assert!(PathOrigin::Wildcard
+            .lookup::<()>(Err(io::ErrorKind::PermissionDenied.into()), "root/**")
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            PathOrigin::Wildcard.lookup::<()>(Err(io::ErrorKind::Other.into()), "root/**"),
+            Err(GlobExpansionError::Traversal { .. })
+        ));
         for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
-            let result = optional_metadata(
+            let result = PathOrigin::Explicit.lookup::<()>(
                 Err(io::Error::new(kind, "injected metadata failure")),
                 "root/**",
             );
@@ -642,16 +684,21 @@ mod tests {
             );
         }
         for kind in [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory] {
-            assert!(optional_metadata(Err(io::Error::from(kind)), "root/**")
+            assert!(PathOrigin::Explicit
+                .lookup::<()>(Err(io::Error::from(kind)), "root/**")
                 .unwrap()
                 .is_none());
         }
         let temp = tempfile::tempdir().unwrap();
-        assert!(path_is_directory(temp.path(), "root/**").unwrap());
+        assert!(PathOrigin::Explicit
+            .is_directory(temp.path(), "root/**")
+            .unwrap());
         let file = temp.path().join("file");
         fs::write(&file, "fixture").unwrap();
-        assert!(!path_is_directory(&file, "root/**").unwrap());
-        assert!(!path_is_directory(&temp.path().join("missing"), "root/**").unwrap());
+        assert!(!PathOrigin::Explicit.is_directory(&file, "root/**").unwrap());
+        assert!(!PathOrigin::Explicit
+            .is_directory(&temp.path().join("missing"), "root/**")
+            .unwrap());
     }
 
     #[test]
