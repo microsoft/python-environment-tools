@@ -115,6 +115,10 @@ impl Locator for Venv {
             // Get the name from the prefix if it exists.
             let cfg = PyVenvCfg::find(env.executable.parent()?)
                 .or_else(|| PyVenvCfg::find(&env.prefix.clone()?));
+            // A copied Unix executable has no symlink back to the creator.
+            // Windows checks the config and executable timestamps separately.
+            #[cfg(unix)]
+            let version = version.or_else(|| cfg.as_ref()?.version.clone());
             let name = cfg.and_then(|cfg| cfg.prompt);
 
             Some(
@@ -339,6 +343,52 @@ mod tests {
         assert_eq!(venv.get_kind(), LocatorKind::Venv);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn venv_creator_ignores_build_details_for_another_minor() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let creator = root.join("bin/python3.12");
+        let prefix = root.join(".venv");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(prefix.join("bin")).unwrap();
+        fs::write(&creator, "").unwrap();
+        let python = prefix.join("bin/python");
+        std::os::unix::fs::symlink(&creator, &python).unwrap();
+        fs::write(prefix.join("pyvenv.cfg"), "version = 3.12.15\n").unwrap();
+
+        let lib = root.join("lib/python3.14");
+        fs::create_dir_all(&lib).unwrap();
+        fs::write(
+            lib.join("build-details.json"),
+            r#"{
+                "schema_version": "1.0",
+                "language": {"version": "3.14", "version_info": {
+                    "major": 3, "minor": 14, "micro": 10, "releaselevel": "final", "serial": 0
+                }}
+            }"#,
+        )
+        .unwrap();
+        let env = PythonEnv::new(python, Some(prefix.clone()), None);
+        let result = Venv::new().try_from(&env).unwrap();
+        assert_eq!(result.version.as_deref(), Some("3.12.15"));
+        assert_eq!(
+            try_environment_from_venv_dir(&prefix).unwrap().version,
+            result.version
+        );
+
+        // Matching creator metadata still takes precedence over a stale patch version.
+        let include = root.join("include/python3.12");
+        fs::create_dir_all(&include).unwrap();
+        fs::write(
+            include.join("patchlevel.h"),
+            r#"#define PY_VERSION "3.12.17""#,
+        )
+        .unwrap();
+        let result = Venv::new().try_from(&env).unwrap();
+        assert_eq!(result.version.as_deref(), Some("3.12.17"));
+    }
+
     #[test]
     fn test_venv_try_from_valid_venv() {
         let dir = tempdir().unwrap();
@@ -367,6 +417,8 @@ mod tests {
         let py_env = result.unwrap();
         assert_eq!(py_env.kind, Some(PythonEnvironmentKind::Venv));
         assert_eq!(py_env.name, Some("my-test-env".to_string()));
+        #[cfg(unix)]
+        assert_eq!(py_env.version.as_deref(), Some("3.11.4"));
         // Compare file names rather than full paths to avoid Windows 8.3 short path issues
         assert!(py_env.executable.is_some());
         assert_eq!(
