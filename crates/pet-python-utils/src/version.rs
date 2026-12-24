@@ -62,6 +62,11 @@ pub fn from_creator_for_virtual_env(prefix: &Path) -> Option<String> {
             // Prefer build-details.json (Python 3.14+) over header parsing — it's
             // a single small file read vs. recursively scanning include/Headers.
             BuildDetails::find_with_hint(sys_root, pyver)
+                // The lookup can fall back to another interpreter in a shared prefix.
+                .filter(|bd| {
+                    let v = &bd.language.version_info;
+                    pyver.is_none_or(|hint| hint == (v.major, v.minor))
+                })
                 .map(|bd| bd.version_string())
                 .or_else(|| headers::get_version(sys_root, pyver))
         }
